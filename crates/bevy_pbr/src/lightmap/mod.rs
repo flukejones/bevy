@@ -31,6 +31,7 @@
 //! [`StandardMaterial`]: crate::StandardMaterial
 //! [`bevy-baked-gi`]: https://github.com/pcwalton/bevy-baked-gi
 
+use arrayvec::ArrayVec;
 use bevy_app::{App, Plugin};
 use bevy_asset::{AssetId, Handle};
 use bevy_camera::visibility::ViewVisibility;
@@ -48,11 +49,14 @@ use bevy_ecs::{
 };
 use bevy_image::Image;
 use bevy_math::{uvec2, vec4, Rect, UVec2};
-use bevy_platform::collections::HashSet;
+use bevy_platform::collections::{HashMap, HashSet};
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_render::{
     render_asset::RenderAssets,
-    render_resource::{Sampler, TextureView, WgpuSampler, WgpuTextureView},
+    render_resource::{
+        BindGroup, BufferId, Sampler, SamplerId, TextureView, TextureViewId, WgpuSampler,
+        WgpuTextureView,
+    },
     renderer::RenderAdapter,
     sync_world::MainEntity,
     texture::{FallbackImage, GpuImage},
@@ -169,6 +173,25 @@ struct AllocatedLightmap {
     gpu_image: GpuImage,
     // This will only be present if the lightmap is allocated but not loaded.
     asset_id: Option<AssetId<Image>>,
+}
+
+/// The bind groups for lightmapped meshes that
+/// [`prepare_mesh_bind_groups`](crate::prepare_mesh_bind_groups) reuses across
+/// frames.
+#[derive(Default)]
+pub struct LightmapBindGroupCache {
+    frame: u32,
+    /// Maps the bound resources to the bind group and the frame it was last
+    /// used in.
+    bind_groups: HashMap<LightmapBindGroupKey, (BindGroup, u32)>,
+}
+
+/// The resources that a bind group for lightmapped meshes refers to.
+#[derive(PartialEq, Eq, Hash)]
+struct LightmapBindGroupKey {
+    model: BufferId,
+    metadata: BufferId,
+    lightmaps: ArrayVec<(TextureViewId, SamplerId), LIGHTMAPS_PER_SLAB>,
 }
 
 /// The index of the slab (binding array) in which a lightmap is located.
@@ -472,6 +495,46 @@ impl LightmapSlab {
     }
 }
 
+impl LightmapBindGroupCache {
+    /// Advances to the next frame and drops stale bind groups.
+    pub(crate) fn begin_frame(&mut self) {
+        self.frame += 1;
+        // Phases alternate between two instance buffers, so a bind group may
+        // only be needed every other frame.
+        self.bind_groups
+            .retain(|_, (_, last_used)| self.frame - *last_used <= 2);
+    }
+
+    pub(crate) fn get_or_create(
+        &mut self,
+        model: BufferId,
+        metadata: BufferId,
+        slab: &LightmapSlab,
+        create: impl FnOnce() -> BindGroup,
+    ) -> BindGroup {
+        let key = LightmapBindGroupKey {
+            model,
+            metadata,
+            lightmaps: slab
+                .lightmaps
+                .iter()
+                .map(|lightmap| {
+                    (
+                        lightmap.gpu_image.texture_view.id(),
+                        lightmap.gpu_image.sampler.id(),
+                    )
+                })
+                .collect(),
+        };
+        let (bind_group, last_used) = self
+            .bind_groups
+            .entry(key)
+            .or_insert_with(|| (create(), self.frame));
+        *last_used = self.frame;
+        bind_group.clone()
+    }
+}
+
 impl From<u32> for LightmapSlabIndex {
     fn from(value: u32) -> Self {
         Self(NonMaxU32::new(value).unwrap())
@@ -517,5 +580,104 @@ impl From<LightmapSlotIndex> for u16 {
 impl From<LightmapSlotIndex> for u32 {
     fn from(value: LightmapSlotIndex) -> Self {
         value.0.get() as u32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_platform::future::block_on;
+    use bevy_render::render_resource::{
+        BufferDescriptor, BufferUsages, Extent3d, SamplerDescriptor, TextureDescriptor,
+        TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
+    };
+    use wgpu::{BackendOptions, Backends, Instance, InstanceDescriptor, NoopBackendOptions};
+
+    #[test]
+    fn lightmap_bind_groups_are_reused_until_their_resources_change() {
+        let instance = Instance::new(InstanceDescriptor {
+            backends: Backends::NOOP,
+            backend_options: BackendOptions {
+                noop: NoopBackendOptions {
+                    enable: true,
+                    ..default()
+                },
+                ..default()
+            },
+            flags: default(),
+            memory_budget_thresholds: default(),
+            display: None,
+        });
+        let adapter = block_on(instance.request_adapter(&default())).unwrap();
+        let (device, _queue) = block_on(adapter.request_device(&default())).unwrap();
+        let device = RenderDevice::from(device);
+
+        let create_buffer = || {
+            device
+                .create_buffer(&BufferDescriptor {
+                    label: None,
+                    size: 4,
+                    usage: BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                })
+                .id()
+        };
+        let create_lightmap = || {
+            let texture_descriptor = TextureDescriptor {
+                label: None,
+                size: Extent3d::default(),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::Rgba8Unorm,
+                usage: TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            };
+            let texture = device.create_texture(&texture_descriptor);
+            GpuImage {
+                texture_view: texture.create_view(&TextureViewDescriptor::default()),
+                texture,
+                sampler: device.create_sampler(&SamplerDescriptor::default()),
+                texture_descriptor,
+                texture_view_descriptor: None,
+                had_data: true,
+            }
+        };
+
+        let (model_a, model_b, metadata) = (create_buffer(), create_buffer(), create_buffer());
+        let mut slab = LightmapSlab {
+            lightmaps: vec![AllocatedLightmap {
+                gpu_image: create_lightmap(),
+                asset_id: None,
+            }],
+            free_slots_bitmask: 0,
+        };
+        let layout = device.create_bind_group_layout(None, &[]);
+        let mut cache = LightmapBindGroupCache::default();
+        let mut run_frame = |model, slab: &LightmapSlab| {
+            cache.begin_frame();
+            cache
+                .get_or_create(model, metadata, slab, || {
+                    device.create_bind_group(None, &layout, &[])
+                })
+                .id()
+        };
+
+        // The model buffer alternates every frame.
+        let bind_group_a = run_frame(model_a, &slab);
+        let bind_group_b = run_frame(model_b, &slab);
+        assert_ne!(bind_group_a, bind_group_b);
+        assert_eq!(run_frame(model_a, &slab), bind_group_a);
+        assert_eq!(run_frame(model_b, &slab), bind_group_b);
+
+        slab.insert(LightmapSlotIndex::from(0_u32), create_lightmap());
+        let new_lightmap_bind_group = run_frame(model_a, &slab);
+        assert_ne!(new_lightmap_bind_group, bind_group_a);
+
+        // The bind groups for the old lightmap are dropped once they're stale.
+        run_frame(model_a, &slab);
+        assert_eq!(run_frame(model_a, &slab), new_lightmap_bind_group);
+        assert_eq!(cache.bind_groups.len(), 1);
     }
 }

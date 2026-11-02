@@ -4022,13 +4022,19 @@ pub fn prepare_mesh_bind_groups(
     render_lightmaps: Res<RenderLightmaps>,
     metadata_fallback_buffer: Res<MeshMetadataFallbackBuffer>,
     mut mesh_bind_groups: Option<ResMut<MeshBindGroups>>,
+    mut lightmap_bind_group_cache: Local<LightmapBindGroupCache>,
 ) {
+    lightmap_bind_group_cache.begin_frame();
+
     // CPU mesh preprocessing path.
     if let Some(cpu_batched_instance_buffer) = cpu_batched_instance_buffer
-        && let Some(instance_data_binding) = cpu_batched_instance_buffer
-            .into_inner()
-            .instance_data_binding()
+        && let Some(instance_data_binding) = cpu_batched_instance_buffer.instance_data_binding()
     {
+        let model_buffer_id = match &cpu_batched_instance_buffer.0 {
+            GpuArrayBuffer::Storage(buffer) => buffer.buffer().map(Buffer::id),
+            GpuArrayBuffer::Uniform(_) => None,
+        };
+
         // Reuse allocations
         let mut cpu_preprocessing_mesh_bind_groups = match mesh_bind_groups.as_deref_mut() {
             None | Some(MeshBindGroups::GpuPreprocessing(_)) => {
@@ -4047,6 +4053,7 @@ pub fn prepare_mesh_bind_groups(
         prepare_mesh_bind_groups_for_phase(
             &mut cpu_preprocessing_mesh_bind_groups,
             instance_data_binding,
+            model_buffer_id,
             &meshes,
             &mesh_pipeline,
             &render_device,
@@ -4057,6 +4064,7 @@ pub fn prepare_mesh_bind_groups(
             &render_morph_target_allocator,
             &render_lightmaps,
             &metadata_fallback_buffer,
+            &mut lightmap_bind_group_cache,
         );
 
         commands.insert_resource(MeshBindGroups::CpuPreprocessing(
@@ -4079,9 +4087,7 @@ pub fn prepare_mesh_bind_groups(
         for (phase_type_id, batched_phase_instance_buffers) in
             &gpu_batched_instance_buffers.phase_instance_buffers
         {
-            let Some(instance_data_binding) =
-                batched_phase_instance_buffers.instance_data_binding()
-            else {
+            let Some(model_buffer) = batched_phase_instance_buffers.data_buffer.buffer() else {
                 continue;
             };
             let groups = gpu_preprocessing_mesh_bind_groups
@@ -4091,7 +4097,8 @@ pub fn prepare_mesh_bind_groups(
 
             prepare_mesh_bind_groups_for_phase(
                 groups,
-                instance_data_binding,
+                model_buffer.as_entire_binding(),
+                Some(model_buffer.id()),
                 &meshes,
                 &mesh_pipeline,
                 &render_device,
@@ -4102,6 +4109,7 @@ pub fn prepare_mesh_bind_groups(
                 &render_morph_target_allocator,
                 &render_lightmaps,
                 &metadata_fallback_buffer,
+                &mut lightmap_bind_group_cache,
             );
         }
 
@@ -4115,6 +4123,7 @@ pub fn prepare_mesh_bind_groups(
 fn prepare_mesh_bind_groups_for_phase(
     groups: &mut MeshPhaseBindGroups,
     model: BindingResource,
+    model_buffer_id: Option<BufferId>,
     meshes: &RenderAssets<RenderMesh>,
     mesh_pipeline: &MeshPipeline,
     render_device: &RenderDevice,
@@ -4125,6 +4134,7 @@ fn prepare_mesh_bind_groups_for_phase(
     render_morph_target_allocator: &RenderMorphTargetAllocator,
     render_lightmaps: &RenderLightmaps,
     metadata_fallback_buffer: &MeshMetadataFallbackBuffer,
+    lightmap_bind_group_cache: &mut LightmapBindGroupCache,
 ) {
     let layouts = &mesh_pipeline.mesh_layouts;
 
@@ -4204,11 +4214,7 @@ fn prepare_mesh_bind_groups_for_phase(
         // Create lightmap bindgroups. There will be one bindgroup for each slab.
         let bindless_supported = render_lightmaps.bindless_supported;
         for (lightmap_slab_id, lightmap_slab) in render_lightmaps.slabs.iter().enumerate() {
-            groups.lightmaps.insert(
-                (
-                    metadata_slab_id,
-                    LightmapSlabIndex(NonMaxU32::new(lightmap_slab_id as u32).unwrap()),
-                ),
+            let create_bind_group = || {
                 layouts.lightmapped(
                     render_device,
                     pipeline_cache,
@@ -4216,7 +4222,23 @@ fn prepare_mesh_bind_groups_for_phase(
                     metadata_buffer,
                     lightmap_slab,
                     bindless_supported,
+                )
+            };
+            let bind_group = match model_buffer_id {
+                Some(model_buffer_id) => lightmap_bind_group_cache.get_or_create(
+                    model_buffer_id,
+                    metadata_buffer.id(),
+                    lightmap_slab,
+                    create_bind_group,
                 ),
+                None => create_bind_group(),
+            };
+            groups.lightmaps.insert(
+                (
+                    metadata_slab_id,
+                    LightmapSlabIndex(NonMaxU32::new(lightmap_slab_id as u32).unwrap()),
+                ),
+                bind_group,
             );
         }
     }
