@@ -72,13 +72,13 @@ struct IndirectParametersMetadata {
     ///
     /// `MeshUniform`s for all instances are stored consecutively.
     ///
-    /// This is filled in in the `allocate_uniforms` shader, or on the CPU when
+    /// This is filled in in the `unpack_scene` shader, or on the CPU when
     /// multidraw isn't in use.
     base_output_index: u32,
 
     /// The index of this batch set in the `IndirectBatchSet` array.
     ///
-    /// This is filled in in the `allocate_uniforms` shader, or on the CPU when
+    /// This is filled in in the `unpack_scene` shader, or on the CPU when
     /// multidraw isn't in use.
     batch_set_index: u32,
 
@@ -132,7 +132,7 @@ struct BinMetadata {
     /// indirect parameter index for the batch set.
     ///
     /// That is, the final indirect parameters index for this bin is
-    /// `first_indirect_parameters_index` in the `UniformAllocationMetadata` plus
+    /// `first_indirect_parameters_index` in the `SceneUnpackingMetadata` plus
     /// this value.
     indirect_parameters_offset: u32,
 
