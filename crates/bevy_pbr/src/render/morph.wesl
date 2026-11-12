@@ -106,6 +106,10 @@ fn morph_pixel(component_index: u32, layer: u32) -> f32 {
 
 @if(MORPH_TARGETS && !SKINS_USE_UNIFORM_BUFFERS) {
 fn displacement_range(vertex_index: u32, descriptor_index: u32) -> vec2<u32> {
+    // Mesh instances without morph weights have no descriptor.
+    if descriptor_index == 0xffffffffu {
+        return vec2(0u);
+    }
     return vec2(
         first_displacement(vertex_index, descriptor_index),
         first_displacement(vertex_index + 1u, descriptor_index),
