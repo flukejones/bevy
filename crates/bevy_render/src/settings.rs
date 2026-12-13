@@ -152,8 +152,10 @@ impl Default for WgpuSettings {
         #[cfg(not(debug_assertions))]
         {
             // wgpu executes additional necessary logic during validation passes for the DX12 backend,
-            // so the `VALIDATION_INDIRECT_CALL` flag should stay for DX12.
-            if !backends.is_some_and(|backends| backends.contains(Backends::DX12)) {
+            // so the `VALIDATION_INDIRECT_CALL` flag should stay for DX12, which exists only on Windows.
+            if !(cfg!(windows)
+                && backends.is_some_and(|backends| backends.contains(Backends::DX12)))
+            {
                 // Removing this flag improves performance.
                 instance_flags.remove(InstanceFlags::VALIDATION_INDIRECT_CALL);
             }
