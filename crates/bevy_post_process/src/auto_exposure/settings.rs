@@ -3,7 +3,9 @@ use core::ops::RangeInclusive;
 use super::compensation_curve::AutoExposureCompensationCurve;
 use bevy_asset::Handle;
 use bevy_camera::Hdr;
-use bevy_ecs::{prelude::Component, reflect::ReflectComponent};
+use bevy_ecs::{
+    entity::Entity, prelude::Component, reflect::ReflectComponent, template::FromTemplate,
+};
 use bevy_image::Image;
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_render::{extract_component::ExtractComponent, RenderApp};
@@ -28,6 +30,9 @@ use bevy_utils::default;
 /// its first metered target. Tonemapping applies the difference between the
 /// adapted exposure and the camera's [`Exposure`]; auto exposure doesn't modify
 /// the [`Exposure`] component.
+///
+/// Cameras that must show the same exposure, such as the two eyes of a stereo view, can share
+/// one camera's auto exposure with [`AutoExposureSource`].
 ///
 /// [EV100]: https://en.wikipedia.org/wiki/Exposure_value
 /// [`Exposure`]: bevy_camera::Exposure
@@ -142,3 +147,21 @@ impl Default for AutoExposure {
         }
     }
 }
+
+/// Component that makes an HDR-enabled 2d or 3d camera share the auto exposure of another camera.
+///
+/// The source camera carries the [`AutoExposure`] component, which provides the settings, the
+/// metering mask and the compensation curve. Every camera sharing it displays the same adapted
+/// exposure in the same frame, whatever its own [`Exposure`](bevy_camera::Exposure). This keeps
+/// views that are seen together, such as the two eyes of a stereo view, at the same brightness.
+///
+/// Each frame, the first of the sharing cameras to render meters its own image; the others reuse
+/// the result without metering.
+///
+/// A camera with this component ignores its own [`AutoExposure`]. If the source doesn't exist or
+/// has no [`AutoExposure`], the camera renders at its own exposure. The source must not have an
+/// [`AutoExposureSource`] itself.
+#[derive(Component, Clone, Copy, PartialEq, Eq, Debug, Reflect, FromTemplate)]
+#[reflect(Component, Clone, PartialEq, Debug)]
+#[require(Hdr)]
+pub struct AutoExposureSource(#[entities] pub Entity);
