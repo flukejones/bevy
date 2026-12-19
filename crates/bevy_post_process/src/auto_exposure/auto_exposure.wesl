@@ -18,6 +18,9 @@
 //!
 //! The target exposure displays that average at the compensated level, and the adapted exposure
 //! moves toward it over real time.
+//!
+//! The apply_exposure pass then adds the adapted exposure's correction to the view. Views that
+//! share an adapted exposure run it without the two passes above.
 
 import bevy_render::view::View;
 
@@ -242,8 +245,12 @@ fn compute_average() {
     if metered && settings.pipelines_ready != 0u {
         state.initialized = 1u;
     }
+}
 
+@compute @workgroup_size(1, 1, 1)
+fn apply_exposure() {
     // Apply the correction to the color grading settings, from where it will be used for the
     // color grading pass.
-    view.color_grading.exposure += camera_ev100 - ev100;
+    let camera_ev100 = -log2(view.exposure) - LOG2_EXPOSURE_SCALE;
+    view.color_grading.exposure += camera_ev100 - state.ev100;
 }

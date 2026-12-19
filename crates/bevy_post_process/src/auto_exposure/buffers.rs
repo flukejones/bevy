@@ -12,7 +12,7 @@ use tracing::warn;
 
 use super::{
     pipeline::{AutoExposureState, AutoExposureUniform},
-    AutoExposure,
+    AutoExposure, AutoExposureSource,
 };
 
 /// Returns the correction limits, or the defaults if either value is invalid.
@@ -30,7 +30,11 @@ fn correction_bounds(settings: &AutoExposure) -> (f32, f32) {
 
 #[derive(Resource, Default)]
 pub(super) struct AutoExposureBuffers {
+    /// The buffers of each view with an [`AutoExposure`] component.
     pub(super) buffers: EntityHashMap<AutoExposureBuffer>,
+    /// Maps each auto exposed view to the view whose buffers it uses: itself, or its
+    /// [`AutoExposureSource`].
+    pub(super) sources: EntityHashMap<Entity>,
 }
 
 pub(super) struct AutoExposureBuffer {
@@ -38,11 +42,15 @@ pub(super) struct AutoExposureBuffer {
     pub(super) settings: UniformBuffer<AutoExposureUniform>,
     /// When auto exposure started on the view.
     pub(super) started: Instant,
+    /// Whether a view has metered into `state` this frame.
+    pub(super) metered: bool,
 }
 
 #[derive(Resource)]
 pub(super) struct ExtractedStateBuffers {
     changed: Vec<(Entity, AutoExposure)>,
+    /// Each view with an [`AutoExposureSource`], and that source if it is in the render world.
+    sources: Vec<(Entity, Option<Entity>)>,
     /// Real time since the previous frame, in seconds.
     delta_time: f32,
 }
@@ -50,12 +58,18 @@ pub(super) struct ExtractedStateBuffers {
 pub(super) fn extract_buffers(
     mut commands: Commands,
     changed: Extract<Query<(RenderEntity, &AutoExposure), Changed<AutoExposure>>>,
+    sources: Extract<Query<(RenderEntity, &AutoExposureSource)>>,
+    render_entities: Extract<Query<RenderEntity>>,
     time: Extract<Res<Time<Real>>>,
 ) {
     commands.insert_resource(ExtractedStateBuffers {
         changed: changed
             .iter()
             .map(|(entity, settings)| (entity, settings.clone()))
+            .collect(),
+        sources: sources
+            .iter()
+            .map(|(entity, source)| (entity, render_entities.get(source.0).ok()))
             .collect(),
         delta_time: time.delta_secs(),
     });
@@ -65,9 +79,11 @@ pub(super) fn prepare_buffers(
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     mut extracted: ResMut<ExtractedStateBuffers>,
-    mut buffers: ResMut<AutoExposureBuffers>,
-    views: Query<(), With<AutoExposure>>,
+    buffers: ResMut<AutoExposureBuffers>,
+    views: Query<Entity, With<AutoExposure>>,
 ) {
+    let buffers = buffers.into_inner();
+
     for (entity, settings) in extracted.changed.drain(..) {
         let (correction_min, correction_max) = correction_bounds(&settings);
         let (min_ev100, max_ev100) = settings.range.into_inner();
@@ -102,6 +118,7 @@ pub(super) fn prepare_buffers(
                     state: StorageBuffer::from(AutoExposureState::default()),
                     settings: UniformBuffer::from(settings),
                     started: Instant::now(),
+                    metered: false,
                 });
                 value.state.write_buffer(&device, &queue);
             }
@@ -110,8 +127,21 @@ pub(super) fn prepare_buffers(
 
     buffers.buffers.retain(|entity, _| views.contains(*entity));
 
+    buffers.sources.clear();
+    buffers
+        .sources
+        .extend(views.iter().map(|entity| (entity, entity)));
+    // A view with a source uses it instead of its own buffers.
+    for (entity, source) in extracted.sources.drain(..) {
+        match source.filter(|source| buffers.buffers.contains_key(source)) {
+            Some(source) => buffers.sources.insert(entity, source),
+            None => buffers.sources.remove(&entity),
+        };
+    }
+
     // The settings carry the frame's delta time, so they upload every frame.
     for value in buffers.buffers.values_mut() {
+        value.metered = false;
         value.settings.get_mut().delta_time = extracted.delta_time;
         value.settings.write_buffer(&device, &queue);
     }

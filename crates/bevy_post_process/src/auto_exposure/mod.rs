@@ -25,7 +25,7 @@ pub use compensation_curve::{AutoExposureCompensationCurve, AutoExposureCompensa
 use pipeline::{
     AutoExposurePass, AutoExposurePipeline, AutoExposureUniform, ViewAutoExposurePipeline,
 };
-pub use settings::AutoExposure;
+pub use settings::{AutoExposure, AutoExposureSource};
 
 use crate::auto_exposure::{
     compensation_curve::GpuAutoExposureCompensationCurve, pipeline::init_auto_exposure_pipeline,
@@ -110,10 +110,13 @@ fn queue_view_auto_exposure_pipelines(
             compute_pipelines.specialize(&pipeline_cache, &pipeline, AutoExposurePass::Histogram);
         let average_pipeline =
             compute_pipelines.specialize(&pipeline_cache, &pipeline, AutoExposurePass::Average);
+        let apply_pipeline =
+            compute_pipelines.specialize(&pipeline_cache, &pipeline, AutoExposurePass::Apply);
 
         commands.entity(entity).insert(ViewAutoExposurePipeline {
             histogram_pipeline,
             mean_luminance_pipeline: average_pipeline,
+            apply_pipeline,
             compensation_curve: auto_exposure.compensation_curve.clone(),
             metering_mask: auto_exposure.metering_mask.clone(),
         });
@@ -124,17 +127,13 @@ fn queue_view_auto_exposure_pipelines(
 const STARTUP_TIMEOUT_SECS: f32 = 2.0;
 
 fn auto_exposure(
-    view: ViewQuery<(
-        &ViewUniformOffset,
-        &ViewTarget,
-        &ViewAutoExposurePipeline,
-        &ExtractedView,
-    )>,
+    view: ViewQuery<(&ViewUniformOffset, &ViewTarget, &ExtractedView)>,
+    view_pipelines: Query<&ViewAutoExposurePipeline>,
     pipeline_cache: Res<PipelineCache>,
     pipeline: Res<AutoExposurePipeline>,
     resources: Res<AutoExposureResources>,
     view_uniforms: Res<ViewUniforms>,
-    auto_exposure_buffers: Res<AutoExposureBuffers>,
+    auto_exposure_buffers: ResMut<AutoExposureBuffers>,
     render_queue: Res<RenderQueue>,
     fallback: Res<FallbackImage>,
     gpu_images: Res<RenderAssets<GpuImage>>,
@@ -142,29 +141,44 @@ fn auto_exposure(
     mut ctx: RenderContext,
 ) {
     let view_entity = view.entity();
-    let (view_uniform_offset, view_target, auto_exposure_pipeline, extracted_view) =
-        view.into_inner();
+    let (view_uniform_offset, view_target, extracted_view) = view.into_inner();
 
-    let Some(auto_exposure_buffer) = auto_exposure_buffers.buffers.get(&view_entity) else {
+    // The settings, pipelines and adapted exposure are the source's, which is the view itself
+    // unless it has an `AutoExposureSource`.
+    let auto_exposure_buffers = auto_exposure_buffers.into_inner();
+    let Some(source) = auto_exposure_buffers.sources.get(&view_entity) else {
         return;
     };
-
-    let (Some(histogram_pipeline), Some(average_pipeline)) = (
-        pipeline_cache.get_compute_pipeline(auto_exposure_pipeline.histogram_pipeline),
-        pipeline_cache.get_compute_pipeline(auto_exposure_pipeline.mean_luminance_pipeline),
+    let (Some(auto_exposure_buffer), Ok(auto_exposure_pipeline)) = (
+        auto_exposure_buffers.buffers.get_mut(source),
+        view_pipelines.get(*source),
     ) else {
         return;
     };
 
-    // Draws whose pipelines are still compiling are skipped, so a frame rendered while any are
-    // waiting doesn't start adaptation. The pipeline queue is processed just before rendering, so
-    // this is current. Overwrites `pipelines_ready`, the last field of the uniform uploaded in
-    // `prepare_buffers`.
-    let pipelines_ready = pipeline_cache.waiting_pipelines().next().is_none()
-        || auto_exposure_buffer.started.elapsed().as_secs_f32() > STARTUP_TIMEOUT_SECS;
-    if let Some(settings) = auto_exposure_buffer.settings.buffer() {
-        let offset = AutoExposureUniform::min_size().get() - 4;
-        render_queue.write_buffer(settings, offset, &u32::from(pipelines_ready).to_le_bytes());
+    let (Some(histogram_pipeline), Some(average_pipeline), Some(apply_pipeline)) = (
+        pipeline_cache.get_compute_pipeline(auto_exposure_pipeline.histogram_pipeline),
+        pipeline_cache.get_compute_pipeline(auto_exposure_pipeline.mean_luminance_pipeline),
+        pipeline_cache.get_compute_pipeline(auto_exposure_pipeline.apply_pipeline),
+    ) else {
+        return;
+    };
+
+    // The first view to render with these buffers each frame meters its image. The views that
+    // follow apply the same adapted exposure.
+    let meter = !auto_exposure_buffer.metered;
+
+    if meter {
+        // Draws whose pipelines are still compiling are skipped, so a frame rendered while any
+        // are waiting doesn't start adaptation. The pipeline queue is processed just before
+        // rendering, so this is current. Overwrites `pipelines_ready`, the last field of the
+        // uniform uploaded in `prepare_buffers`.
+        let pipelines_ready = pipeline_cache.waiting_pipelines().next().is_none()
+            || auto_exposure_buffer.started.elapsed().as_secs_f32() > STARTUP_TIMEOUT_SECS;
+        if let Some(settings) = auto_exposure_buffer.settings.buffer() {
+            let offset = AutoExposureUniform::min_size().get() - 4;
+            render_queue.write_buffer(settings, offset, &u32::from(pipelines_ready).to_le_bytes());
+        }
     }
 
     let view_uniforms_buffer = view_uniforms.uniforms.buffer().unwrap();
@@ -213,15 +227,21 @@ fn auto_exposure(
             });
 
         compute_pass.set_bind_group(0, &compute_bind_group, &[view_uniform_offset.offset]);
-        compute_pass.set_pipeline(histogram_pipeline);
-        compute_pass.dispatch_workgroups(
-            extracted_view.viewport.z.div_ceil(16),
-            extracted_view.viewport.w.div_ceil(16),
-            1,
-        );
-        compute_pass.set_pipeline(average_pipeline);
+        if meter {
+            compute_pass.set_pipeline(histogram_pipeline);
+            compute_pass.dispatch_workgroups(
+                extracted_view.viewport.z.div_ceil(16),
+                extracted_view.viewport.w.div_ceil(16),
+                1,
+            );
+            compute_pass.set_pipeline(average_pipeline);
+            compute_pass.dispatch_workgroups(1, 1, 1);
+        }
+        compute_pass.set_pipeline(apply_pipeline);
         compute_pass.dispatch_workgroups(1, 1, 1);
     }
 
     time_span.end(ctx.command_encoder());
+
+    auto_exposure_buffer.metered = true;
 }
