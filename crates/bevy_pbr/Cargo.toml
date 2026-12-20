@@ -95,7 +95,7 @@ indexmap = { version = "2" }
 wgpu-types = "31"
 
 [dev-dependencies]
-wgpu = { version = "30", default-features = false, features = ["noop"] }
+wgpu = { version = "31", default-features = false, features = ["noop"] }
 
 [lints]
 workspace = true

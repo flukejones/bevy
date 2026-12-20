@@ -5246,6 +5246,7 @@ mod tests {
             format: TextureFormat::Rgba8Unorm,
             usage: TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         };
         let texture = device.create_texture(&descriptor);
         let image = GpuImage {
@@ -5597,6 +5598,7 @@ mod tests {
                 format: TextureFormat::Rgba32Float,
                 usage: TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let texture_a = texture.create_view(&Default::default());
             let texture_b = texture.create_view(&Default::default());

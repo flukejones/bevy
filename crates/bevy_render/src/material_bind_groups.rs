@@ -2826,6 +2826,7 @@ mod tests {
             format: TextureFormat::Rgba8Unorm,
             usage: TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         };
         let first_texture = device
             .create_texture(&texture_descriptor)
@@ -2987,7 +2988,7 @@ mod tests {
 
         let mut initial = make_builder(1, &shader_buffer_a);
         let slot = slab
-            .try_allocate(&mut initial, 64)
+            .try_allocate(&mut initial, 64, &mut HashSet::default())
             .expect("initial allocation should succeed");
 
         // Updating POD data with the same ShaderBuffer must take the in-place fast path.

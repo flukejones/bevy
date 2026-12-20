@@ -230,6 +230,7 @@ mod tests {
             format: TextureFormat::R32Float,
             usage: TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let depth = texture.create_view(&Default::default());
         let replacement_depth = texture.create_view(&Default::default());
