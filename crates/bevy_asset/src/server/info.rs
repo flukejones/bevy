@@ -109,6 +109,13 @@ impl AssetInfo {
             waiting_tasks: Vec::new(),
         }
     }
+
+    /// Wakes the tasks waiting for this asset. Update the load states first.
+    pub(crate) fn wake_waiting_tasks(&mut self) {
+        for waker in self.waiting_tasks.drain(..) {
+            waker.wake();
+        }
+    }
 }
 
 /// Tracks statistics of the asset server.
@@ -575,6 +582,10 @@ impl AssetInfos {
             info.load_state = LoadState::Loaded;
             info.dep_load_state = dep_load_state;
             info.rec_dep_load_state = rec_dep_load_state.clone();
+            // `InternalAssetEvent::LoadedWithDependencies` wakes these tasks on success.
+            if rec_dep_load_state.is_failed() {
+                info.wake_waiting_tasks();
+            }
             if watching_for_changes {
                 info.loader_dependencies = loaded_asset.loader_dependencies;
             }
@@ -668,6 +679,7 @@ impl AssetInfos {
             info.loading_rec_dependencies.remove(&failed_id);
             info.failed_rec_dependencies.insert(failed_id);
             info.rec_dep_load_state = RecursiveDependencyLoadState::Failed(error.clone());
+            info.wake_waiting_tasks();
             Some(core::mem::take(
                 &mut info.dependents_waiting_on_recursive_dep_load,
             ))
@@ -701,9 +713,7 @@ impl AssetInfos {
             info.load_state = LoadState::Failed(error.clone());
             info.dep_load_state = DependencyLoadState::Failed(error.clone());
             info.rec_dep_load_state = RecursiveDependencyLoadState::Failed(error.clone());
-            for waker in info.waiting_tasks.drain(..) {
-                waker.wake();
-            }
+            info.wake_waiting_tasks();
             (
                 core::mem::take(&mut info.dependents_waiting_on_load),
                 core::mem::take(&mut info.dependents_waiting_on_recursive_dep_load),
