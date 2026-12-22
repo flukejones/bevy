@@ -217,6 +217,13 @@ pub trait Material: Asset + AsBindGroup + Clone + Sized {
         ShaderRef::Default
     }
 
+    /// Opts a custom prepass into batching opaque depth-only draws across material groups.
+    /// Return true only if the specialized vertex shader never accesses that group.
+    /// Passes with a fragment shader keep the material bound.
+    fn material_free_depth(_data: &Self::Data) -> bool {
+        false
+    }
+
     /// Returns this material's prepass fragment shader. If [`ShaderRef::Default`] is returned, the default prepass fragment shader
     /// will be used.
     ///
@@ -1749,6 +1756,11 @@ where
 
         let bindless = material_uses_bindless_resources::<M>(render_device);
         let bind_group_data = material.bind_group_data();
+        let custom_prepass = shaders.iter().any(|(label, _)| {
+            *label == PrepassVertexShader.intern() || *label == PrepassFragmentShader.intern()
+        });
+        let material_free_depth = !custom_prepass
+            || (alpha_mode == AlphaMode::Opaque && M::material_free_depth(&bind_group_data));
         let material_key = ErasedMaterialKey::new(bind_group_data);
 
         Ok(PreparedMaterial {
@@ -1770,6 +1782,7 @@ where
                 material_key,
                 shadows_enabled,
                 prepass_enabled,
+                material_free_depth,
                 oit_enabled: M::enable_oit(),
             }),
         })
@@ -1816,22 +1829,6 @@ pub fn get_mesh_instance_world_from_local(
             };
             Affine3::from_transpose(mesh_input_uniform.world_from_local)
         }
-    }
-}
-
-pub(crate) trait MaterialPropertiesExt {
-    fn prepass_reads_material(&self) -> bool;
-}
-
-impl MaterialPropertiesExt for MaterialProperties {
-    fn prepass_reads_material(&self) -> bool {
-        // The default prepass shaders don't need the material's bind group,
-        // but for user provided prepass shaders currently we don't have a way to know this
-        // because the material's bind group is used for both prepass and the other passes.
-        //
-        // So we have to disable the optimization for depth only prepass and always bind the material's bind group.
-        self.get_shader(PrepassVertexShader).is_some()
-            || self.get_shader(PrepassFragmentShader).is_some()
     }
 }
 

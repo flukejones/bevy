@@ -5,12 +5,12 @@ use crate::{
     collect_meshes_for_gpu_building, init_material_pipeline, set_mesh_motion_vector_flags,
     setup_morph_and_skinning_defs, skin, visibility_ranges_min_binding_size,
     DeferredAlphaMaskDrawFunction, DeferredFragmentShader, DeferredOpaqueDrawFunction,
-    DeferredVertexShader, DrawMesh, MaterialPipeline, MaterialPropertiesExt, MeshLayouts,
-    MeshPipeline, MeshPipelineKey, PreparedMaterial, PrepassAlphaMaskDrawFunction,
-    PrepassFragmentShader, PrepassOpaqueDepthOnlyDrawFunction, PrepassOpaqueDrawFunction,
-    PrepassVertexShader, RenderLightmaps, RenderMaterialInstances, RenderMeshInstanceFlags,
-    RenderMeshInstances, SetMaterialBindGroup, SetMeshBindGroup, ShadowView,
-    MATERIAL_BIND_GROUP_INDEX, MESH_BIND_GROUP_INDEX, VISIBILITY_RANGES_BINDING_INDEX,
+    DeferredVertexShader, DrawMesh, MaterialPipeline, MeshLayouts, MeshPipeline, MeshPipelineKey,
+    PreparedMaterial, PrepassAlphaMaskDrawFunction, PrepassFragmentShader,
+    PrepassOpaqueDepthOnlyDrawFunction, PrepassOpaqueDrawFunction, PrepassVertexShader,
+    RenderLightmaps, RenderMaterialInstances, RenderMeshInstanceFlags, RenderMeshInstances,
+    SetMaterialBindGroup, SetMeshBindGroup, ShadowView, MATERIAL_BIND_GROUP_INDEX,
+    MESH_BIND_GROUP_INDEX, VISIBILITY_RANGES_BINDING_INDEX,
 };
 use bevy_app::{App, Plugin, PreUpdate};
 use bevy_asset::{embedded_asset, load_embedded_asset, AssetServer, Handle};
@@ -433,10 +433,7 @@ impl PrepassPipeline {
         // or emulated by setting depth in the fragment shader for GPUs that don't support it natively.
         let emulate_unclipped_depth = mesh_key.contains(MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO)
             && !self.depth_clip_control_supported;
-        if is_depth_only_opaque_prepass(mesh_key)
-            && !emulate_unclipped_depth
-            && !material_properties.prepass_reads_material()
-        {
+        if is_depth_only_opaque_prepass(mesh_key) && !emulate_unclipped_depth {
             // The shaders for depth only opaque prepass don't need the material's bind group.
             // We set an empty layout and batch them by setting `material_bind_group_index` to `None` in batch set key.
             bind_group_layouts.push(self.empty_layout.clone());
@@ -1206,7 +1203,9 @@ pub(crate) fn specialize_prepass_material_meshes(
                     mesh_key |= MeshPipelineKey::VISIBILITY_RANGE_DITHER;
                 }
 
-                if material.properties.prepass_reads_material() {
+                if !material.properties.material_free_depth
+                    || mesh_key.contains(MeshPipelineKey::VISIBILITY_RANGE_DITHER)
+                {
                     mesh_key |= MeshPipelineKey::PREPASS_READS_MATERIAL;
                 }
 
