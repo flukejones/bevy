@@ -1312,6 +1312,7 @@ where
                 prepass_specialize: None,
                 shadows_enabled: false,
                 prepass_enabled: false,
+                material_free_depth: false,
                 oit_enabled: false,
             }),
         })
