@@ -1821,18 +1821,23 @@ pub fn get_mesh_instance_world_from_local(
 }
 
 pub(crate) trait MaterialPropertiesExt {
-    fn prepass_reads_material(&self) -> bool;
+    /// Whether an opaque depth only prepass needs the material's bind group.
+    fn prepass_reads_material(&self, mesh_key: MeshPipelineKey) -> bool;
 }
 
 impl MaterialPropertiesExt for MaterialProperties {
-    fn prepass_reads_material(&self) -> bool {
+    fn prepass_reads_material(&self, mesh_key: MeshPipelineKey) -> bool {
         // The default prepass shaders don't need the material's bind group,
         // but for user provided prepass shaders currently we don't have a way to know this
         // because the material's bind group is used for both prepass and the other passes.
         //
         // So we have to disable the optimization for depth only prepass and always bind the material's bind group.
+        //
+        // The fragment shader only runs for dithered meshes, or to emulate unclipped depth, which
+        // callers check for separately.
         self.get_shader(PrepassVertexShader).is_some()
-            || self.get_shader(PrepassFragmentShader).is_some()
+            || (mesh_key.contains(MeshPipelineKey::VISIBILITY_RANGE_DITHER)
+                && self.get_shader(PrepassFragmentShader).is_some())
     }
 }
 
