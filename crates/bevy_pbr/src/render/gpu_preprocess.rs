@@ -25,9 +25,12 @@ use bevy_ecs::{
     component::Component,
     entity::Entity,
     prelude::resource_exists,
-    query::{Has, Or, With, Without},
+    query::{Has, Or, QueryItem, With, Without},
     resource::Resource,
-    schedule::{common_conditions::any_match_filter, IntoScheduleConfigs as _},
+    schedule::{
+        common_conditions::{any_match_filter, not},
+        IntoScheduleConfigs as _,
+    },
     system::{Commands, Query, Res, ResMut},
     world::{FromWorld, World},
 };
@@ -58,7 +61,9 @@ use bevy_render::{
         SparseBufferUpdateJobs, SparseBufferUpdatePipelines, SpecializedComputePipeline,
         SpecializedComputePipelines, TextureSampleType, TinyU32Immediates, UninitBufferVec,
     },
-    renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
+    renderer::{
+        CurrentView, RenderAdapterInfo, RenderContext, RenderDevice, RenderQueue, ViewQuery,
+    },
     settings::WgpuFeatures,
     view::{
         ExtractedView, NoIndirectDrawing, RenderVisibilityRanges, RetainedViewEntity, ViewUniform,
@@ -71,6 +76,7 @@ use bevy_utils::{default, TypeIdHashMap};
 use bitflags::bitflags;
 use smallvec::{smallvec, SmallVec};
 use tracing::warn;
+use wgpu_types::Backend;
 
 use crate::{
     LightEntity, MeshCullingData, MeshCullingDataBuffer, MeshInputUniform, MeshUniform,
@@ -501,7 +507,11 @@ impl Plugin for GpuMeshPreprocessPlugin {
                         )>),
                     )
                         .chain()
+                        .run_if(not(is_metal_indirect_shadow_view))
                         .before(early_prepass),
+                    preprocess_metal_indirect_shadow_view
+                        .run_if(is_metal_indirect_shadow_view)
+                        .before(early_prepass_build_indirect_parameters),
                     (
                         late_gpu_preprocess,
                         late_prepass_build_indirect_parameters.run_if(any_match_filter::<(
@@ -529,6 +539,82 @@ impl Plugin for GpuMeshPreprocessPlugin {
     }
 }
 
+/// The components of a view that early mesh preprocessing needs.
+type EarlyPreprocessView<'a> = (
+    &'a ExtractedView,
+    Option<&'a PreprocessBindGroups>,
+    Option<&'a ViewUniformOffset>,
+    Has<NoIndirectDrawing>,
+    Has<OcclusionCulling>,
+);
+
+/// A run condition that returns true if [`preprocess_metal_indirect_shadow_view`]
+/// should handle the current view.
+fn is_metal_indirect_shadow_view(
+    render_adapter_info: Res<RenderAdapterInfo>,
+    current_view: Res<CurrentView>,
+    shadow_views: Query<
+        (),
+        (
+            With<ShadowView>,
+            With<PreprocessBindGroups>,
+            Without<SkipGpuPreprocess>,
+            Without<NoIndirectDrawing>,
+            Without<ViewLightEntities>,
+        ),
+    >,
+) -> bool {
+    render_adapter_info.backend == Backend::Metal && shadow_views.contains(current_view.0)
+}
+
+/// A rendering system that performs the work of [`unpack_scene`],
+/// [`early_gpu_preprocess`], and [`early_prepass_build_indirect_parameters`] for
+/// a single shadow view.
+///
+/// Those systems each record into their own command encoder, and `wgpu` creates
+/// extra Metal command buffers for every encoder. A scene can have many shadow
+/// views, so on Metal we record all three passes into one encoder.
+fn preprocess_metal_indirect_shadow_view(
+    current_view: ViewQuery<EarlyPreprocessView>,
+    batched_instance_buffers: Res<BatchedInstanceBuffers<MeshUniform, MeshInputUniform>>,
+    pipeline_cache: Res<PipelineCache>,
+    preprocess_pipelines: Res<PreprocessPipelines>,
+    scene_unpacking_bind_groups: Res<SceneUnpackingBindGroups>,
+    build_indirect_params_bind_groups: Option<Res<BuildIndirectParametersBindGroups>>,
+    indirect_parameters_buffers: Option<Res<IndirectParametersBuffers>>,
+    build_indirect_parameters_uniform_indices: Res<BuildIndirectParametersMetadata>,
+    mut ctx: RenderContext,
+) {
+    let current_view = current_view.into_inner();
+    let (view, ..) = current_view;
+
+    run_scene_unpacking(
+        &mut ctx,
+        [view],
+        &batched_instance_buffers,
+        &pipeline_cache,
+        &preprocess_pipelines,
+        &scene_unpacking_bind_groups,
+    );
+    run_early_gpu_preprocess(
+        &mut ctx,
+        [current_view],
+        &batched_instance_buffers,
+        &pipeline_cache,
+        &preprocess_pipelines,
+    );
+    run_build_indirect_parameters(
+        &mut ctx,
+        view.retained_view_entity,
+        build_indirect_params_bind_groups.as_deref(),
+        &pipeline_cache,
+        indirect_parameters_buffers.as_deref(),
+        &build_indirect_parameters_uniform_indices,
+        &preprocess_pipelines.early_phase,
+        "early_prepass_indirect_parameters_building",
+    );
+}
+
 /// A rendering system that invokes a compute shader for each batch set in order
 /// to determine where `MeshUniform`s should be placed and to generate
 /// preprocessing jobs for the subsequent mesh preprocessing shader.
@@ -545,9 +631,34 @@ pub fn unpack_scene(
     pipeline_cache: Res<PipelineCache>,
     preprocess_pipelines: Res<PreprocessPipelines>,
     scene_unpacking_bind_groups: Res<SceneUnpackingBindGroups>,
-    mut render_context: RenderContext,
+    mut ctx: RenderContext,
 ) {
-    let diagnostics = render_context.diagnostic_recorder();
+    // Gather up all views.
+    let view_entity = current_view.entity();
+    let shadow_cascade_views = current_view.into_inner();
+    let all_views =
+        gather_shadow_cascades_for_view(view_entity, shadow_cascade_views, &light_query);
+
+    run_scene_unpacking(
+        &mut ctx,
+        view_query.iter_many(all_views).flatten(),
+        &batched_instance_buffers,
+        &pipeline_cache,
+        &preprocess_pipelines,
+        &scene_unpacking_bind_groups,
+    );
+}
+
+/// Shared logic common to all systems that unpack the scene for a set of views.
+fn run_scene_unpacking<'a>(
+    ctx: &mut RenderContext,
+    views: impl IntoIterator<Item = &'a ExtractedView>,
+    batched_instance_buffers: &BatchedInstanceBuffers<MeshUniform, MeshInputUniform>,
+    pipeline_cache: &PipelineCache,
+    preprocess_pipelines: &PreprocessPipelines,
+    scene_unpacking_bind_groups: &SceneUnpackingBindGroups,
+) {
+    let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
 
     // Don't run if the shaders haven't been compiled yet.
@@ -584,7 +695,7 @@ pub fn unpack_scene(
         return;
     };
 
-    let command_encoder = render_context.command_encoder();
+    let command_encoder = ctx.command_encoder();
     let mut compute_pass = command_encoder.begin_compute_pass(&ComputePassDescriptor {
         label: Some("scene unpacking"),
         timestamp_writes: None,
@@ -592,18 +703,8 @@ pub fn unpack_scene(
 
     let pass_span = diagnostics.pass_span(&mut compute_pass, "scene_unpacking");
 
-    // Gather up all views.
-    let view_entity = current_view.entity();
-    let shadow_cascade_views = current_view.into_inner();
-    let all_views =
-        gather_shadow_cascades_for_view(view_entity, shadow_cascade_views, &light_query);
-
     // Loop over each view…
-    for view_entity in all_views {
-        let Ok(view) = view_query.get(view_entity) else {
-            continue;
-        };
-
+    for view in views {
         // …and each phase within each view.
         for phase_type_id in batched_instance_buffers.phase_instance_buffers.keys() {
             let scene_unpacking_buffers_key = SceneUnpackingBuffersKey {
@@ -681,21 +782,35 @@ fn dispatch_scene_unpacking(
 
 pub fn early_gpu_preprocess(
     current_view: ViewQuery<Option<&ViewLightEntities>, Without<SkipGpuPreprocess>>,
-    view_query: Query<
-        (
-            &ExtractedView,
-            Option<&PreprocessBindGroups>,
-            Option<&ViewUniformOffset>,
-            Has<NoIndirectDrawing>,
-            Has<OcclusionCulling>,
-        ),
-        Without<SkipGpuPreprocess>,
-    >,
+    view_query: Query<EarlyPreprocessView, Without<SkipGpuPreprocess>>,
     light_query: Query<&LightEntity>,
     batched_instance_buffers: Res<BatchedInstanceBuffers<MeshUniform, MeshInputUniform>>,
     pipeline_cache: Res<PipelineCache>,
     preprocess_pipelines: Res<PreprocessPipelines>,
     mut ctx: RenderContext,
+) {
+    let view_entity = current_view.entity();
+    let shadow_cascade_views = current_view.into_inner();
+    let all_views =
+        gather_shadow_cascades_for_view(view_entity, shadow_cascade_views, &light_query);
+
+    run_early_gpu_preprocess(
+        &mut ctx,
+        view_query.iter_many(all_views).flatten(),
+        &batched_instance_buffers,
+        &pipeline_cache,
+        &preprocess_pipelines,
+    );
+}
+
+/// Shared logic common to all systems that perform early mesh preprocessing for
+/// a set of views.
+fn run_early_gpu_preprocess<'a>(
+    ctx: &mut RenderContext,
+    views: impl IntoIterator<Item = QueryItem<'a, 'a, EarlyPreprocessView<'a>>>,
+    batched_instance_buffers: &BatchedInstanceBuffers<MeshUniform, MeshInputUniform>,
+    pipeline_cache: &PipelineCache,
+    preprocess_pipelines: &PreprocessPipelines,
 ) {
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
@@ -709,19 +824,8 @@ pub fn early_gpu_preprocess(
 
     let pass_span = diagnostics.pass_span(&mut compute_pass, "early_mesh_preprocessing");
 
-    let view_entity = current_view.entity();
-    let shadow_cascade_views = current_view.into_inner();
-    let all_views =
-        gather_shadow_cascades_for_view(view_entity, shadow_cascade_views, &light_query);
-
     // Run the compute passes.
-    for view_entity in all_views {
-        let Ok((view, bind_groups, view_uniform_offset, no_indirect_drawing, occlusion_culling)) =
-            view_query.get(view_entity)
-        else {
-            continue;
-        };
-
+    for (view, bind_groups, view_uniform_offset, no_indirect_drawing, occlusion_culling) in views {
         let Some(bind_groups) = bind_groups else {
             continue;
         };
