@@ -1,7 +1,7 @@
 use alloc::{borrow::Cow, sync::Arc};
 use core::{
     ops::{DerefMut, Range},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicUsize, Ordering},
 };
 use std::thread::{self, ThreadId};
 
@@ -11,9 +11,9 @@ use bevy_ecs::system::{Res, ResMut};
 use bevy_platform::time::Instant;
 use std::sync::Mutex;
 use wgpu::{
-    Buffer, BufferDescriptor, BufferSize, BufferSlice, BufferUsages, CommandEncoder, ComputePass,
-    Device, Features, MapMode, PipelineStatisticsTypes, QuerySet, QuerySetDescriptor, QueryType,
-    RenderPass,
+    Buffer, BufferAsyncError, BufferDescriptor, BufferSize, BufferSlice, BufferUsages,
+    CommandEncoder, ComputePass, Device, Features, MapMode, PipelineStatisticsTypes, QuerySet,
+    QuerySetDescriptor, QueryType, RenderPass,
 };
 
 use crate::renderer::{wgpu_wrapper, RenderAdapterInfo, RenderDevice, RenderQueue};
@@ -219,7 +219,6 @@ struct FrameData {
     timestamps_query_set: Option<QuerySet>,
     num_timestamps: u32,
     supports_timestamps_inside_passes: bool,
-    supports_timestamps_inside_encoders: bool,
     pipeline_statistics_query_set: Option<QuerySet>,
     num_pipeline_statistics: u32,
     buffer_size: u64,
@@ -230,7 +229,7 @@ struct FrameData {
     open_spans: Vec<SpanRecord>,
     closed_spans: Vec<SpanRecord>,
     value_buffers: Vec<(Buffer, Cow<'static, str>, bool)>,
-    is_mapped: Arc<AtomicBool>,
+    pending_maps: Arc<AtomicUsize>,
     callback: Option<Box<dyn FnOnce(RenderDiagnostics) + Send + Sync + 'static>>,
     #[cfg(feature = "tracing-tracy")]
     tracy_gpu_context: Option<tracy_client::GpuContext>,
@@ -245,7 +244,11 @@ impl FrameData {
         let wgpu_device = device.wgpu_device();
         let mut buffer_size = 0;
 
-        let timestamps_query_set = if features.contains(Features::TIMESTAMP_QUERY) {
+        // Spans write timestamps through encoders and passes, which WebGPU and Apple GPUs don't
+        // support. Metal allows only 32 live query sets, so don't create ones that stay empty.
+        let timestamps_query_set = if features
+            .contains(Features::TIMESTAMP_QUERY | Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)
+        {
             buffer_size += u64::from(MAX_TIMESTAMP_QUERIES) * TIMESTAMP_SIZE;
             Some(wgpu_device.create_query_set(&QuerySetDescriptor {
                 label: Some("timestamps_query_set"),
@@ -294,8 +297,6 @@ impl FrameData {
             num_timestamps: 0,
             supports_timestamps_inside_passes: features
                 .contains(Features::TIMESTAMP_QUERY_INSIDE_PASSES),
-            supports_timestamps_inside_encoders: features
-                .contains(Features::TIMESTAMP_QUERY_INSIDE_ENCODERS),
             pipeline_statistics_query_set,
             num_pipeline_statistics: 0,
             buffer_size,
@@ -306,7 +307,7 @@ impl FrameData {
             open_spans: Vec::new(),
             closed_spans: Vec::new(),
             value_buffers: Vec::new(),
-            is_mapped: Arc::new(AtomicBool::new(false)),
+            pending_maps: Arc::new(AtomicUsize::new(0)),
             callback: None,
             #[cfg(feature = "tracing-tracy")]
             tracy_gpu_context,
@@ -326,11 +327,6 @@ impl FrameData {
         encoder: &mut impl WriteTimestamp,
         is_inside_pass: bool,
     ) -> Option<u32> {
-        // `encoder.write_timestamp` is unsupported on WebGPU.
-        if !self.supports_timestamps_inside_encoders {
-            return None;
-        }
-
         if is_inside_pass && !self.supports_timestamps_inside_passes {
             return None;
         }
@@ -436,7 +432,7 @@ impl FrameData {
             Some(buffer.size()),
         );
 
-        command_encoder.map_buffer_on_submit(&dest_buffer, MapMode::Read, .., |_| {});
+        command_encoder.map_buffer_on_submit(&dest_buffer, MapMode::Read, .., self.wait_for_map());
 
         self.value_buffers.push((dest_buffer, name, is_f32));
     }
@@ -523,60 +519,32 @@ impl FrameData {
     }
 
     fn finish(&mut self, callback: impl FnOnce(RenderDiagnostics) + Send + Sync + 'static) {
-        let Some(read_buffer) = &self.read_buffer else {
-            // we still have cpu timings, so let's use them
-
-            let mut diagnostics = Vec::new();
-
-            for span in &self.closed_spans {
-                if let (Some(begin), Some(end)) = (span.begin_instant, span.end_instant) {
-                    diagnostics.push(RenderDiagnostic {
-                        path: self.diagnostic_path(&span.path_range, "elapsed_cpu"),
-                        suffix: "ms",
-                        value: (end - begin).as_secs_f64() * 1000.0,
-                    });
-                }
-            }
-
-            for (buffer, diagnostic_path, is_f32) in self.value_buffers.drain(..) {
-                let buffer = buffer.get_mapped_range(..).unwrap();
-                diagnostics.push(RenderDiagnostic {
-                    path: DiagnosticPath::from_components(
-                        core::iter::once("render")
-                            .chain(core::iter::once(diagnostic_path.as_ref())),
-                    ),
-                    suffix: "",
-                    value: if is_f32 {
-                        f32::from_le_bytes((*buffer).try_into().unwrap()) as f64
-                    } else {
-                        u32::from_le_bytes((*buffer).try_into().unwrap()) as f64
-                    },
-                });
-            }
-
-            callback(RenderDiagnostics(diagnostics));
-            return;
-        };
-
         self.callback = Some(Box::new(callback));
 
-        let is_mapped = self.is_mapped.clone();
-        read_buffer.slice(..).map_async(MapMode::Read, move |res| {
+        if let Some(read_buffer) = &self.read_buffer {
+            read_buffer
+                .slice(..)
+                .map_async(MapMode::Read, self.wait_for_map());
+        }
+    }
+
+    /// Keeps the frame unfinished until the returned callback reports a mapped buffer.
+    fn wait_for_map(&self) -> impl FnOnce(Result<(), BufferAsyncError>) + Send + use<> {
+        self.pending_maps.fetch_add(1, Ordering::Relaxed);
+        let pending_maps = self.pending_maps.clone();
+        move |res| {
             if let Err(e) = res {
                 bevy_log::warn!("Failed to download render statistics buffer: {e}");
                 return;
             }
 
-            is_mapped.store(true, Ordering::Release);
-        });
+            pending_maps.fetch_sub(1, Ordering::Release);
+        }
     }
 
     // returns true if the frame is considered finished, false otherwise
     fn run_mapped_callback(&mut self, timestamp_period_ns: f32) -> bool {
-        let Some(read_buffer) = &self.read_buffer else {
-            return true;
-        };
-        if !self.is_mapped.load(Ordering::Acquire) {
+        if self.pending_maps.load(Ordering::Acquire) > 0 {
             // need to wait more
             return false;
         }
@@ -584,23 +552,23 @@ impl FrameData {
             return true;
         };
 
-        let data = read_buffer.slice(..).get_mapped_range().unwrap();
+        // Without a read buffer there are no queries, only CPU timings and recorded values.
+        let data = self
+            .read_buffer
+            .as_ref()
+            .map(|buffer| buffer.slice(..).get_mapped_range().unwrap());
+        let read_queries = |range: Range<usize>| -> Vec<u64> {
+            data.iter()
+                .flat_map(|data| data[range.clone()].as_chunks().0)
+                .map(|&v| u64::from_le_bytes(v))
+                .collect()
+        };
 
-        let timestamps = data[..(self.num_timestamps * 8) as usize]
-            .as_chunks()
-            .0
-            .iter()
-            .map(|&v| u64::from_le_bytes(v))
-            .collect::<Vec<u64>>();
+        let timestamps = read_queries(0..(self.num_timestamps * 8) as usize);
 
         let start = self.pipeline_statistics_buffer_offset as usize;
         let len = (self.num_pipeline_statistics as usize) * 40;
-        let pipeline_statistics = data[start..start + len]
-            .as_chunks()
-            .0
-            .iter()
-            .map(|&v| u64::from_le_bytes(v))
-            .collect::<Vec<u64>>();
+        let pipeline_statistics = read_queries(start..start + len);
 
         let mut diagnostics = Vec::new();
 
@@ -698,8 +666,9 @@ impl FrameData {
         callback(RenderDiagnostics(diagnostics));
 
         drop(data);
-        read_buffer.unmap();
-        self.is_mapped.store(false, Ordering::Release);
+        if let Some(read_buffer) = &self.read_buffer {
+            read_buffer.unmap();
+        }
 
         true
     }
@@ -819,4 +788,54 @@ impl Pass for ComputePass<'_> {
 pub enum PassKind {
     Render,
     Compute,
+}
+
+#[cfg(test)]
+mod tests {
+    use wgpu::{
+        util::{BufferInitDescriptor, DeviceExt},
+        AdapterInfo, Backend, CommandEncoderDescriptor, DeviceType, PollType,
+    };
+
+    use super::*;
+    use crate::test_utils::create_dummy_device;
+
+    /// The dummy device has no query features, like Apple GPUs and WebGPU.
+    #[test]
+    fn values_without_queries_are_reported_after_the_gpu_wrote_them() {
+        let (device, queue) = create_dummy_device();
+        let adapter_info =
+            RenderAdapterInfo::new(AdapterInfo::new(DeviceType::Other, Backend::Noop));
+        let mut recorder = DiagnosticsRecorder::new(&adapter_info, &device, &queue);
+        let source = device
+            .wgpu_device()
+            .create_buffer_init(&BufferInitDescriptor {
+                label: None,
+                contents: &7u32.to_le_bytes(),
+                usage: BufferUsages::COPY_SRC,
+            });
+        let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor::default());
+        let reported = Arc::new(Mutex::new(None));
+
+        recorder.begin_frame();
+        recorder.record_u32(&mut encoder, &source.slice(..), "count");
+        let report = reported.clone();
+        recorder.finish_frame(&device, move |diagnostics| {
+            *report.lock().unwrap() = Some(diagnostics);
+        });
+
+        // Submitting late stands in for a GPU that is still working on the frame.
+        recorder.begin_frame();
+        assert!(reported.lock().unwrap().is_none());
+
+        queue.submit([encoder.finish()]);
+        device.poll(PollType::wait_indefinitely()).unwrap();
+        recorder.begin_frame();
+        let diagnostics = reported.lock().unwrap().take().unwrap();
+        let [count] = diagnostics.0.as_slice() else {
+            panic!("expected one diagnostic, got {diagnostics:?}");
+        };
+        assert_eq!(count.path.as_str(), "render/count");
+        assert_eq!(count.value, 7.0);
+    }
 }
