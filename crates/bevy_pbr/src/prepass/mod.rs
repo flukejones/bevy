@@ -433,10 +433,7 @@ impl PrepassPipeline {
         // or emulated by setting depth in the fragment shader for GPUs that don't support it natively.
         let emulate_unclipped_depth = mesh_key.contains(MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO)
             && !self.depth_clip_control_supported;
-        if is_depth_only_opaque_prepass(mesh_key)
-            && !emulate_unclipped_depth
-            && !material_properties.prepass_reads_material()
-        {
+        if is_depth_only_opaque_prepass(mesh_key) && !emulate_unclipped_depth {
             // The shaders for depth only opaque prepass don't need the material's bind group.
             // We set an empty layout and batch them by setting `material_bind_group_index` to `None` in batch set key.
             bind_group_layouts.push(self.empty_layout.clone());
@@ -1206,7 +1203,7 @@ pub(crate) fn specialize_prepass_material_meshes(
                     mesh_key |= MeshPipelineKey::VISIBILITY_RANGE_DITHER;
                 }
 
-                if material.properties.prepass_reads_material() {
+                if material.properties.prepass_reads_material(mesh_key) {
                     mesh_key |= MeshPipelineKey::PREPASS_READS_MATERIAL;
                 }
 

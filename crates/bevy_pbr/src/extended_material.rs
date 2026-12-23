@@ -73,6 +73,15 @@ pub trait MaterialExtension: Asset + AsBindGroup + Clone + Sized {
         ShaderRef::Default
     }
 
+    /// Returns whether [`Self::prepass_vertex_shader`] never reads the material's bind group in depth only passes.
+    /// If [`ShaderRef::Default`] is returned from it, the base material decides this instead.
+    ///
+    /// If `true`, opaque meshes with different materials can be batched together in those passes.
+    #[inline]
+    fn material_free_depth(&self) -> bool {
+        false
+    }
+
     /// Returns this material's prepass fragment shader. If [`ShaderRef::Default`] is returned, the base material prepass fragment shader
     /// will be used.
     fn prepass_fragment_shader() -> ShaderRef {
@@ -274,6 +283,13 @@ impl<B: Material, E: MaterialExtension> Material for ExtendedMaterial<B, E> {
         match E::prepass_vertex_shader() {
             ShaderRef::Default => B::prepass_vertex_shader(),
             specified => specified,
+        }
+    }
+
+    fn material_free_depth(&self) -> bool {
+        match E::prepass_vertex_shader() {
+            ShaderRef::Default => B::material_free_depth(&self.base),
+            _ => E::material_free_depth(&self.extension),
         }
     }
 

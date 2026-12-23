@@ -217,6 +217,14 @@ pub trait Material: Asset + AsBindGroup + Clone + Sized {
         ShaderRef::Default
     }
 
+    /// Returns whether [`Self::prepass_vertex_shader`] never reads the material's bind group in depth only passes.
+    ///
+    /// If `true`, opaque meshes with different materials can be batched together in those passes.
+    #[inline]
+    fn material_free_depth(&self) -> bool {
+        false
+    }
+
     /// Returns this material's prepass fragment shader. If [`ShaderRef::Default`] is returned, the default prepass fragment shader
     /// will be used.
     ///
@@ -1771,6 +1779,7 @@ where
                 material_key,
                 shadows_enabled,
                 prepass_enabled,
+                material_free_depth: material.material_free_depth(),
                 oit_enabled: M::enable_oit(),
             }),
         })
@@ -1821,18 +1830,20 @@ pub fn get_mesh_instance_world_from_local(
 }
 
 pub(crate) trait MaterialPropertiesExt {
-    fn prepass_reads_material(&self) -> bool;
+    /// Whether an opaque depth only prepass needs the material's bind group.
+    fn prepass_reads_material(&self, mesh_key: MeshPipelineKey) -> bool;
 }
 
 impl MaterialPropertiesExt for MaterialProperties {
-    fn prepass_reads_material(&self) -> bool {
-        // The default prepass shaders don't need the material's bind group,
-        // but for user provided prepass shaders currently we don't have a way to know this
-        // because the material's bind group is used for both prepass and the other passes.
+    fn prepass_reads_material(&self, mesh_key: MeshPipelineKey) -> bool {
+        // The default prepass shaders don't need the material's bind group, but we can't tell
+        // whether a user provided vertex shader does, so assume it does unless the material opts out.
         //
-        // So we have to disable the optimization for depth only prepass and always bind the material's bind group.
-        self.get_shader(PrepassVertexShader).is_some()
-            || self.get_shader(PrepassFragmentShader).is_some()
+        // The fragment shader only runs for dithered meshes, or to emulate unclipped depth, which
+        // callers check for separately.
+        (self.get_shader(PrepassVertexShader).is_some() && !self.material_free_depth)
+            || (mesh_key.contains(MeshPipelineKey::VISIBILITY_RANGE_DITHER)
+                && self.get_shader(PrepassFragmentShader).is_some())
     }
 }
 
