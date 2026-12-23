@@ -22,6 +22,7 @@ pub struct AutoExposurePipeline {
 pub struct ViewAutoExposurePipeline {
     pub histogram_pipeline: CachedComputePipelineId,
     pub mean_luminance_pipeline: CachedComputePipelineId,
+    pub apply_pipeline: CachedComputePipelineId,
     pub compensation_curve: Handle<AutoExposureCompensationCurve>,
     pub metering_mask: Handle<Image>,
 }
@@ -59,6 +60,7 @@ pub struct AutoExposureState {
 pub enum AutoExposurePass {
     Histogram,
     Average,
+    Apply,
 }
 
 /// The number of histogram bins; matches `BIN_COUNT` in `auto_exposure.wesl`.
@@ -98,6 +100,7 @@ impl SpecializedComputePipeline for AutoExposurePipeline {
             entry_point: Some(match pass {
                 AutoExposurePass::Histogram => "compute_histogram".into(),
                 AutoExposurePass::Average => "compute_average".into(),
+                AutoExposurePass::Apply => "apply_exposure".into(),
             }),
             ..default()
         }
