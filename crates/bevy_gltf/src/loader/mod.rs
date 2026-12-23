@@ -27,11 +27,11 @@ use bevy_image::{
     ImageType, TextureError,
 };
 use bevy_light::{DirectionalLight, PointLight, SpotLight};
-use bevy_math::{Mat4, Vec3};
+use bevy_math::Mat4;
 #[cfg(feature = "pbr_transmission_textures")]
 use bevy_mesh::UvChannel;
 use bevy_mesh::{
-    morph::{MeshMorphWeights, MorphAttributes, MorphWeights},
+    morph::{MeshMorphWeights, MorphWeights},
     skinning::{SkinnedMesh, SkinnedMeshInverseBindposes},
     Indices, Mesh, Mesh3d, MeshCompressionArgs, MeshRaytracingFlags, MeshVertexAttribute,
     PrimitiveTopology,
@@ -44,7 +44,6 @@ use bevy_transform::components::Transform;
 use bevy_world_serialization::WorldAsset;
 use derive_more::derive::From;
 use gltf::{
-    accessor::Iter,
     image::Source,
     material::AlphaMode,
     mesh::{util::ReadIndices, Mode},
@@ -141,10 +140,6 @@ pub enum GltfError {
     #[error("failed to generate tangents: {0}")]
     #[from(bevy_mesh::GenerateTangentsError)]
     GenerateTangentsError(bevy_mesh::GenerateTangentsError),
-    /// Failed to generate morph targets.
-    #[error("failed to generate morph targets: {0}")]
-    #[from(bevy_mesh::morph::MorphBuildError)]
-    MorphTarget(bevy_mesh::morph::MorphBuildError),
     /// Circular children in Nodes
     #[error("GLTF model must be a tree, found cycle instead at node indices: {0:?}")]
     #[from(ignore)]
@@ -1620,7 +1615,7 @@ fn load_node(
             });
             let first_mesh =
                 primitive_label.map(|label| load_context.get_label_handle(label.to_string()));
-            node.insert(MorphWeights::new(weights, first_mesh)?);
+            node.insert(MorphWeights::new(weights, first_mesh));
         }
     }
 
@@ -2008,56 +2003,6 @@ impl ImageOrPath {
     }
 }
 
-/// An Iterator that iterates over morph target positions, normals,
-/// and tangents while optionally handling coordinate conversions.
-/// Used when setting morph targets on a `Mesh` while reading them
-/// from a primitive.
-pub struct PrimitiveMorphAttributesIter<'s> {
-    /// Should the values be converted
-    pub convert_coordinates: bool,
-    /// Vertex position displacements
-    pub positions: Option<Iter<'s, [f32; 3]>>,
-    /// Vertex normal displacements
-    pub normals: Option<Iter<'s, [f32; 3]>>,
-    /// Vertex tangent displacements
-    pub tangents: Option<Iter<'s, [f32; 3]>>,
-}
-
-impl<'s> Iterator for PrimitiveMorphAttributesIter<'s> {
-    type Item = MorphAttributes;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let position = self.positions.as_mut().and_then(Iterator::next);
-        let normal = self.normals.as_mut().and_then(Iterator::next);
-        let tangent = self.tangents.as_mut().and_then(Iterator::next);
-        if position.is_none() && normal.is_none() && tangent.is_none() {
-            return None;
-        }
-
-        let mut attributes = MorphAttributes {
-            position: position.map(Into::into).unwrap_or(Vec3::ZERO),
-            normal: normal.map(Into::into).unwrap_or(Vec3::ZERO),
-            tangent: tangent.map(Into::into).unwrap_or(Vec3::ZERO),
-            pad_a: 0.0,
-            pad_b: 0.0,
-            pad_c: 0.0,
-        };
-
-        if self.convert_coordinates {
-            attributes = MorphAttributes {
-                position: attributes.position.convert_coordinates(),
-                normal: attributes.normal.convert_coordinates(),
-                tangent: attributes.tangent.convert_coordinates(),
-                pad_a: 0.0,
-                pad_b: 0.0,
-                pad_c: 0.0,
-            }
-        }
-
-        Some(attributes)
-    }
-}
-
 /// A helper structure for `load_node` that contains information about the
 /// nearest ancestor animation root.
 #[cfg(feature = "bevy_animation")]
@@ -2095,6 +2040,8 @@ mod test {
     use bevy_ecs::{resource::Resource, world::World};
     use bevy_image::{Image, ImageLoaderSettings};
     use bevy_log::LogPlugin;
+    use bevy_math::Vec3;
+    use bevy_mesh::morph::MorphAttributes;
     use bevy_mesh::skinning::SkinnedMeshInverseBindposes;
     use bevy_mesh::MeshPlugin;
     use bevy_reflect::TypePath;
@@ -2957,20 +2904,14 @@ mod test {
                 [0.0, 1.0]
             ]))
         );
-        let morph = |position: [f32; 3]| {
-            bevy_mesh::morph::MorphAttributes::from([
-                position.into(),
-                bevy_math::Vec3::NEG_Y,
-                bevy_math::Vec3::ZERO,
-            ])
-        };
+        let morph = |position| MorphAttributes::new(0, position, Vec3::NEG_Y, Vec3::ZERO);
         assert_eq!(
-            mesh.morph_targets(),
-            Some(&vec![
-                morph([1.0, 0.0, 0.0]),
-                morph([0.0, -2.0, 0.0]),
-                morph([0.0, 0.0, 3.0])
-            ])
+            mesh.morph_targets().unwrap().attributes(),
+            [
+                morph(Vec3::new(1.0, 0.0, 0.0)),
+                morph(Vec3::new(0.0, -2.0, 0.0)),
+                morph(Vec3::new(0.0, 0.0, 3.0))
+            ]
         );
     }
 

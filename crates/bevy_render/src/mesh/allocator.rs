@@ -17,8 +17,7 @@ use glam::Vec4;
 use wgpu::{BufferUsages, DownlevelFlags, COPY_BUFFER_ALIGNMENT};
 
 #[cfg(feature = "morph")]
-use bevy_mesh::morph::MorphAttributes;
-
+use crate::mesh::morph;
 use crate::{
     mesh::{Mesh, MeshMetadata, MeshVertexBufferLayouts, RenderMesh},
     render_asset::{prepare_assets, ExtractedAssets},
@@ -86,9 +85,9 @@ impl Default for MeshAllocatorSettings {
 /// All morph displacements currently have the same element layout, so we only
 /// need one of these.
 #[cfg(feature = "morph")]
-const MORPH_ATTRIBUTE_ELEMENT_LAYOUT: ElementLayout = ElementLayout {
+const MORPH_TARGET_ELEMENT_LAYOUT: ElementLayout = ElementLayout {
     class: ElementClass::MorphTarget,
-    size: size_of::<MorphAttributes>() as u64,
+    size: morph::STORAGE_ELEMENT_SIZE as u64,
     elements_per_slot: 1,
     buffer_usages: ElementClass::MorphTarget.buffer_usages(true),
 };
@@ -485,11 +484,11 @@ impl MeshAllocator {
 
             // Allocate morph target data.
             #[cfg(feature = "morph")]
-            if let Some(morph_targets) = mesh.get_morph_targets() {
+            if let Some(morph_targets) = mesh.morph_targets() {
                 allocation_stage.allocate(
                     &MeshAllocationKey::new(*mesh_id, ElementClass::MorphTarget),
-                    morph_targets.len() as u64 * size_of::<MorphAttributes>() as u64,
-                    MORPH_ATTRIBUTE_ELEMENT_LAYOUT,
+                    morph::storage_size(morph_targets, mesh.count_vertices()) as u64,
+                    MORPH_TARGET_ELEMENT_LAYOUT,
                     mesh_allocator_settings,
                 );
             }
@@ -611,15 +610,16 @@ impl MeshAllocator {
         render_device: &RenderDevice,
         render_queue: &RenderQueue,
     ) {
-        let Some(morph_targets) = mesh.get_morph_targets() else {
+        let Some(morph_targets) = mesh.morph_targets() else {
             return;
         };
+        let vertex_count = mesh.count_vertices();
 
         // Call the generic function.
         self.copy_element_data(
             &MeshAllocationKey::new(*mesh_id, ElementClass::MorphTarget),
-            size_of_val(morph_targets),
-            |mut slice| slice.copy_from_slice(bytemuck::cast_slice(morph_targets)),
+            morph::storage_size(morph_targets, vertex_count),
+            |slice| morph::write_storage(morph_targets, vertex_count, slice),
             render_device,
             render_queue,
         );
@@ -753,6 +753,8 @@ mod tests {
     use super::*;
     use crate::test_utils::create_dummy_device;
     use bevy_asset::{uuid::Uuid, RenderAssetUsages};
+    #[cfg(feature = "morph")]
+    use bevy_mesh::morph::MorphTargets;
     use bevy_mesh::PrimitiveTopology;
     use bevy_shape::Aabb3d;
     use glam::{Vec2, Vec3};
@@ -773,7 +775,7 @@ mod tests {
         mesh.final_aabb = Some(Aabb3d::new(Vec3::ZERO, Vec3::ONE));
         mesh.final_uv_ranges[0] = Some(Aabb2d::new(Vec2::ZERO, Vec2::ONE));
         #[cfg(feature = "morph")]
-        mesh.set_morph_targets(vec![MorphAttributes::default(); 64]);
+        mesh.set_morph_targets(MorphTargets::default());
         mesh
     }
 
