@@ -742,17 +742,18 @@ mod tests {
         Asset, AssetApp, AssetEvent, AssetId, AssetLoadError, AssetLoadFailedEvent, AssetPath,
         AssetPlugin, AssetServer, Assets, InvalidGenerationError, LoadState, LoadedAsset,
         LoadedUntypedAsset, UnapprovedPathMode, UntypedHandle, VisitAssetDependencies,
-        WriteDefaultMetaError,
+        WaitForAssetError, WriteDefaultMetaError,
     };
     use alloc::{
         boxed::Box,
         format,
         string::{String, ToString},
         sync::Arc,
+        task::Wake,
         vec,
         vec::Vec,
     };
-    use async_channel::{Receiver, Sender};
+    use async_channel::{Receiver, RecvError, Sender};
     use atomicow::CowArc;
     use bevy_app::{App, TaskPoolPlugin, Update};
     use bevy_diagnostic::{DiagnosticsPlugin, DiagnosticsStore};
@@ -763,11 +764,21 @@ mod tests {
     };
     use bevy_platform::{
         collections::{HashMap, HashSet},
-        sync::Mutex,
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Mutex,
+        },
     };
     use bevy_reflect::{Reflect, TypePath};
     use bevy_tasks::{block_on, futures::check_ready, AsyncComputeTaskPool};
-    use core::{any::TypeId, assert_matches, mem::DropGuard, time::Duration};
+    use core::{
+        any::TypeId,
+        assert_matches,
+        mem::DropGuard,
+        pin::pin,
+        task::{Context, Poll, Waker},
+        time::Duration,
+    };
     use crossbeam_channel::TryRecvError;
     use derive_more::derive::From;
     use futures_lite::{future::yield_now, AsyncReadExt};
@@ -1597,6 +1608,100 @@ mod tests {
         });
 
         assert_eq!(get_started_load_count(app.world()), 4);
+    }
+
+    /// Requests a missing dependency, then waits for a gate before finishing.
+    #[derive(TypePath)]
+    struct MissingDependencyLoader {
+        gate_receiver: Receiver<()>,
+    }
+
+    impl AssetLoader for MissingDependencyLoader {
+        type Asset = CoolText;
+        type Error = RecvError;
+        type Settings = ();
+
+        async fn load(
+            &self,
+            _reader: &mut dyn Reader,
+            _settings: &Self::Settings,
+            load_context: &mut LoadContext<'_>,
+        ) -> Result<Self::Asset, Self::Error> {
+            let dependencies = vec![load_context.load("missing.cool.ron")];
+            self.gate_receiver.recv().await?;
+            Ok(CoolText {
+                dependencies,
+                ..Default::default()
+            })
+        }
+
+        fn extensions(&self) -> &[&str] {
+            &["parent"]
+        }
+    }
+
+    #[derive(Default)]
+    struct WakeFlag(AtomicBool);
+
+    impl Wake for WakeFlag {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn dependency_failure_wakes_waiting_tasks() {
+        for dependency_fails_first in [false, true] {
+            let dir = Dir::default();
+            dir.insert_asset_text(Path::new("a.parent"), "");
+            let (mut app, gate_opener) = create_app_with_gate(dir);
+            let (gate_sender, gate_receiver) = async_channel::bounded(1);
+            app.init_asset::<CoolText>()
+                .register_asset_loader(CoolTextLoader)
+                .register_asset_loader(MissingDependencyLoader { gate_receiver });
+            let asset_server = app.world().resource::<AssetServer>().clone();
+            let handle: Handle<CoolText> = asset_server.load("a.parent");
+
+            // Poll by hand, so the task is certain to be waiting before the dependency fails.
+            let wake_flag = Arc::new(WakeFlag::default());
+            let waker = Waker::from(wake_flag.clone());
+            let mut context = Context::from_waker(&waker);
+            let mut wait = pin!(asset_server.wait_for_asset(&handle));
+            assert!(wait.as_mut().poll(&mut context).is_pending());
+
+            let finish_parent = |app: &mut App| {
+                gate_sender.send_blocking(()).unwrap();
+                run_app_until(app, |_| asset_server.is_loaded(&handle).then_some(()));
+            };
+            let fail_dependency = |app: &mut App| {
+                gate_opener.open("missing.cool.ron");
+                run_app_until(app, |_| {
+                    let dependency = asset_server.get_handle::<CoolText>("missing.cool.ron")?;
+                    asset_server
+                        .load_state(&dependency)
+                        .is_failed()
+                        .then_some(())
+                });
+            };
+
+            gate_opener.open("a.parent");
+            if dependency_fails_first {
+                fail_dependency(&mut app);
+                finish_parent(&mut app);
+            } else {
+                finish_parent(&mut app);
+                fail_dependency(&mut app);
+            }
+
+            assert!(
+                wake_flag.0.load(Ordering::Relaxed),
+                "the waiting task was not woken (dependency_fails_first: {dependency_fails_first})"
+            );
+            assert_matches!(
+                wait.as_mut().poll(&mut context),
+                Poll::Ready(Err(WaitForAssetError::DependencyFailed(_)))
+            );
+        }
     }
 
     #[test]
