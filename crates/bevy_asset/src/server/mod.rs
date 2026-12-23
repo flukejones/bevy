@@ -1920,9 +1920,7 @@ pub fn handle_internal_asset_events(world: &mut World) {
                         .expect("Asset event sender should exist");
                     sender(world, index.index);
                     if let Some(info) = infos.get_mut(index) {
-                        for waker in info.waiting_tasks.drain(..) {
-                            waker.wake();
-                        }
+                        info.wake_waiting_tasks();
                     }
                 }
                 InternalAssetEvent::Failed { index, path, error } => {
