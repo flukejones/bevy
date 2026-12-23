@@ -33,8 +33,8 @@ use bevy_light::{
 };
 use bevy_math::{Affine3, Affine3Ext, Rect, UVec2, Vec3, Vec4};
 use bevy_mesh::{
-    skinning::SkinnedMesh, BaseMeshPipelineKey, Mesh, Mesh3d, MeshAttributeCompressionFlags,
-    MeshTag, MeshVertexBufferLayoutRef, VertexAttributeDescriptor,
+    morph::MeshMorphWeights, skinning::SkinnedMesh, BaseMeshPipelineKey, Mesh, Mesh3d,
+    MeshAttributeCompressionFlags, MeshTag, MeshVertexBufferLayoutRef, VertexAttributeDescriptor,
 };
 use bevy_platform::collections::HashSet;
 use bevy_platform::collections::{hash_map::Entry, HashMap};
@@ -1520,6 +1520,10 @@ impl RenderMeshInstanceGpuBuilder {
             .map(|lightmap| lightmap.slab_index);
         self.shared.lightmap_slab_index = lightmap_slab_index.into();
 
+        // Wait for the morph descriptor: `MeshInputUniform`s aren't rewritten once it's ready.
+        if morph_indices.morph_descriptor_pending(entity) {
+            return None;
+        }
         let morph_descriptor_index = match morph_indices.morph_descriptor_index(entity) {
             Some(morph_descriptor_index) => *morph_descriptor_index,
             None => u32::MAX,
@@ -1986,6 +1990,9 @@ pub fn extract_meshes_for_gpu_building(
                 )>,
                 Changed<VisibilityRange>,
                 Changed<SkinnedMesh>,
+                // Weights can change every frame, but the morph descriptor that
+                // a mesh instance refers to stays the same.
+                Added<MeshMorphWeights>,
                 Changed<RenderLayers>,
             )>,
         >,
@@ -2003,6 +2010,7 @@ pub fn extract_meshes_for_gpu_building(
         mut removed_no_cpu_culling_query,
         mut removed_visibility_range_query,
         mut removed_skinned_mesh_query,
+        mut removed_morph_weights_query,
         mut removed_render_layers_query,
     ): (
         Extract<RemovedComponents<PreviousGlobalTransform>>,
@@ -2017,6 +2025,7 @@ pub fn extract_meshes_for_gpu_building(
         Extract<RemovedComponents<NoCpuCulling>>,
         Extract<RemovedComponents<VisibilityRange>>,
         Extract<RemovedComponents<SkinnedMesh>>,
+        Extract<RemovedComponents<MeshMorphWeights>>,
         Extract<RemovedComponents<RenderLayers>>,
     ),
     all_meshes_query: Extract<Query<GpuMeshExtractionQuery>>,
@@ -2058,6 +2067,7 @@ pub fn extract_meshes_for_gpu_building(
             .chain(removed_no_cpu_culling_query.read())
             .chain(removed_visibility_range_query.read())
             .chain(removed_skinned_mesh_query.read())
+            .chain(removed_morph_weights_query.read())
             .chain(removed_render_layers_query.read()),
     );
 
