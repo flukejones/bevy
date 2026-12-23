@@ -224,6 +224,8 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
                                 imports: true,
                                 condcomp: true,
                                 visibility: false,
+                                // wgpu validates the composed module when it is created.
+                                validate: false,
                                 ..Default::default()
                             };
 
