@@ -11,9 +11,9 @@ struct Joints {
 };
 
 @if(SKINNED && SKINS_USE_UNIFORM_BUFFERS)
-@group(2) @binding(1) var<uniform> joint_matrices: SkinnedMesh;
+@group(3) @binding(1) var<uniform> joint_matrices: SkinnedMesh;
 @if(SKINNED && !SKINS_USE_UNIFORM_BUFFERS)
-@group(2) @binding(1) var<storage> joint_matrices: Joints;
+@group(3) @binding(1) var<storage> joint_matrices: Joints;
 
 /// An array of matrices specifying the joint positions from the previous frame.
 ///
@@ -22,9 +22,9 @@ struct Joints {
 /// If this is the first frame, or we're otherwise prevented from using data from
 /// the previous frame, this is simply the same as `joint_matrices` above.
 @if(SKINNED && SKINS_USE_UNIFORM_BUFFERS)
-@group(2) @binding(6) var<uniform> prev_joint_matrices: SkinnedMesh;
+@group(3) @binding(6) var<uniform> prev_joint_matrices: SkinnedMesh;
 @if(SKINNED && !SKINS_USE_UNIFORM_BUFFERS)
-@group(2) @binding(6) var<storage> prev_joint_matrices: Joints;
+@group(3) @binding(6) var<storage> prev_joint_matrices: Joints;
 
 @if(SKINNED)
 fn skin_model(
