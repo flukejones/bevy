@@ -1233,12 +1233,6 @@ pub fn prepare_lights(
         .count()
         .min(max_texture_array_layers / MAX_CASCADES_PER_LIGHT);
 
-    let spot_light_count = point_lights
-        .iter()
-        .filter(|(_, _, light, _, _, _)| light.spot_light_angles.is_some())
-        .count()
-        .min(max_texture_array_layers - directional_shadow_enabled_count * MAX_CASCADES_PER_LIGHT);
-
     let spot_light_volumetric_enabled_count = point_lights
         .iter()
         .filter(|(_, _, light, _, _, _)| light.volumetric && light.spot_light_angles.is_some())
@@ -1581,10 +1575,10 @@ pub fn prepare_lights(
     let mut live_views = EntityHashSet::with_capacity(views_count);
 
     // TODO: this should select lights based on relevance to the view instead of the first ones that show up in a query
-    for light_entity in point_light_entities
+    for (light_index, light_entity) in point_light_entities
         .iter()
-        // Lights are sorted, shadow enabled lights are first
-        .take(point_light_count.min(max_texture_cubes))
+        .take(point_light_count)
+        .enumerate()
     {
         let (
             _,
@@ -1595,7 +1589,8 @@ pub fn prepare_lights(
             (point_light_frusta, _),
         ) = point_lights.get_mut(*light_entity).unwrap();
 
-        if !light.shadow_maps_enabled {
+        // Lights are sorted, shadow enabled lights are first
+        if light_index >= point_light_shadow_maps_count {
             despawn_entities(
                 &mut commands,
                 mem::take(&mut point_and_spot_light_view_entities.0),
@@ -1658,7 +1653,6 @@ pub fn prepare_lights(
     for (light_index, light_entity) in point_light_entities
         .iter()
         .skip(point_light_count)
-        .take(spot_light_count)
         .enumerate()
     {
         let (
@@ -1670,7 +1664,8 @@ pub fn prepare_lights(
             (_, spot_light_frustum),
         ) = point_lights.get_mut(*light_entity).unwrap();
 
-        if !light.shadow_maps_enabled {
+        // Lights are sorted, shadow enabled lights are first
+        if light_index >= spot_light_shadow_maps_count {
             despawn_entities(
                 &mut commands,
                 mem::take(&mut point_and_spot_light_view_entities.0),
@@ -3176,7 +3171,13 @@ pub fn extract_shadow_lod_origin(
 mod tests {
     use super::*;
     use bevy_ecs::system::RunSystemOnce;
+    use bevy_math::UVec3;
+    use bevy_platform::future::block_on;
     use bevy_render::MainWorld;
+    use wgpu::{
+        BackendOptions, Backends, DeviceDescriptor, Instance, InstanceDescriptor, Limits,
+        NoopBackendOptions,
+    };
 
     fn hiding_light_despawns_shadow_views(light: impl Bundle) {
         let mut render_world = World::new();
@@ -3205,5 +3206,127 @@ mod tests {
     #[test]
     fn hiding_spot_light_despawns_shadow_views() {
         hiding_light_despawns_shadow_views(SpotLight::default());
+    }
+
+    /// Fills the shadow maps with `light`, then adds a volumetric `light`, which
+    /// sorts first and pushes another one past the limit.
+    fn lights_past_shadow_map_limit_despawn_shadow_views(
+        light: impl Bundle + Clone,
+        max_lights: usize,
+    ) {
+        let instance = Instance::new(InstanceDescriptor {
+            backends: Backends::NOOP,
+            backend_options: BackendOptions {
+                noop: NoopBackendOptions {
+                    enable: true,
+                    ..default()
+                },
+                ..default()
+            },
+            flags: default(),
+            memory_budget_thresholds: default(),
+            display: None,
+        });
+        let adapter = block_on(instance.request_adapter(&default())).unwrap();
+        let (device, queue) = block_on(adapter.request_device(&DeviceDescriptor {
+            required_limits: Limits {
+                max_texture_array_layers: 6,
+                ..default()
+            },
+            ..default()
+        }))
+        .unwrap();
+
+        let mut render_world = World::new();
+        render_world.insert_resource(RenderDevice::from(device));
+        render_world.insert_resource(RenderQueue::new(queue));
+        render_world.insert_resource(GlobalClusterableObjectMeta::new(
+            BufferBindingType::Storage { read_only: true },
+        ));
+        render_world.insert_resource(GpuPreprocessingSupport {
+            max_supported_mode: GpuPreprocessingMode::None,
+        });
+        render_world.init_resource::<TextureCache>();
+        render_world.init_resource::<LightMeta>();
+        render_world.init_resource::<GlobalAmbientLight>();
+        render_world.init_resource::<SortedCameras>();
+        render_world.init_resource::<LightKeyCache>();
+        render_world.init_resource::<ViewBinnedRenderPhases<Shadow>>();
+        render_world.init_resource::<SpecializedShadowMaterialPipelineCache>();
+        render_world.spawn((
+            Camera3d::default(),
+            MainEntity::from(Entity::PLACEHOLDER),
+            ExtractedView {
+                retained_view_entity: RetainedViewEntity::new(Entity::PLACEHOLDER.into(), None, 0),
+                world_from_view: GlobalTransform::IDENTITY,
+                clip_from_view: Mat4::IDENTITY,
+                clip_from_world: None,
+                viewport: UVec4::ONE,
+                target_format: TextureFormat::Rgba8Unorm,
+                color_grading: default(),
+                invert_culling: false,
+            },
+            ExtractedClusterConfig {
+                near: 0.1,
+                far: 100.0,
+                dimensions: UVec3::ONE,
+            },
+        ));
+
+        let mut main_world = MainWorld::default();
+        main_world.init_resource::<PointLightShadowMap>();
+        main_world.init_resource::<DirectionalLightShadowMap>();
+        render_world.insert_resource(main_world);
+
+        let spawn_light = |render_world: &mut World| {
+            let render_entity = render_world.spawn_empty().id();
+            render_world
+                .resource_mut::<MainWorld>()
+                .spawn((
+                    light.clone(),
+                    RenderEntity::from(render_entity),
+                    ViewVisibility::VISIBLE,
+                ))
+                .id()
+        };
+        let mut shadow_views = render_world.query_filtered::<(), With<ShadowView>>();
+        let mut schedule = Schedule::default();
+        schedule.add_systems((extract_lights, prepare_lights).chain());
+
+        for _ in 0..max_lights {
+            spawn_light(&mut render_world);
+        }
+        schedule.run(&mut render_world);
+        assert_eq!(shadow_views.iter(&render_world).count(), 6);
+
+        let volumetric_light = spawn_light(&mut render_world);
+        render_world
+            .resource_mut::<MainWorld>()
+            .entity_mut(volumetric_light)
+            .insert(VolumetricLight);
+        schedule.run(&mut render_world);
+        assert_eq!(shadow_views.iter(&render_world).count(), 6);
+    }
+
+    #[test]
+    fn point_lights_past_shadow_map_limit_despawn_shadow_views() {
+        lights_past_shadow_map_limit_despawn_shadow_views(
+            PointLight {
+                shadow_maps_enabled: true,
+                ..default()
+            },
+            1,
+        );
+    }
+
+    #[test]
+    fn spot_lights_past_shadow_map_limit_despawn_shadow_views() {
+        lights_past_shadow_map_limit_despawn_shadow_views(
+            SpotLight {
+                shadow_maps_enabled: true,
+                ..default()
+            },
+            6,
+        );
     }
 }
