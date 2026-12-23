@@ -31,6 +31,7 @@
 //! [`StandardMaterial`]: crate::StandardMaterial
 //! [`bevy-baked-gi`]: https://github.com/pcwalton/bevy-baked-gi
 
+use arrayvec::ArrayVec;
 use bevy_app::{App, Plugin};
 use bevy_asset::{AssetId, Handle};
 use bevy_camera::visibility::ViewVisibility;
@@ -52,7 +53,9 @@ use bevy_platform::collections::HashSet;
 use bevy_reflect::{std_traits::ReflectDefault, Reflect};
 use bevy_render::{
     render_asset::RenderAssets,
-    render_resource::{Sampler, TextureView, WgpuSampler, WgpuTextureView},
+    render_resource::{
+        Sampler, SamplerId, TextureView, TextureViewId, WgpuSampler, WgpuTextureView,
+    },
     renderer::RenderAdapter,
     sync_world::MainEntity,
     texture::{FallbackImage, GpuImage},
@@ -469,6 +472,20 @@ impl LightmapSlab {
             &self.lightmaps[0].gpu_image.texture_view,
             &self.lightmaps[0].gpu_image.sampler,
         )
+    }
+
+    /// Returns the IDs of the texture views and samplers for the lightmaps in
+    /// this slab, which identify the contents of its bind groups.
+    pub(crate) fn binding_ids(&self) -> ArrayVec<(TextureViewId, SamplerId), LIGHTMAPS_PER_SLAB> {
+        self.lightmaps
+            .iter()
+            .map(|allocated_lightmap| {
+                (
+                    allocated_lightmap.gpu_image.texture_view.id(),
+                    allocated_lightmap.gpu_image.sampler.id(),
+                )
+            })
+            .collect()
     }
 }
 

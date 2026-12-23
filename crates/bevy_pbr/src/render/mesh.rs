@@ -1,6 +1,7 @@
 use crate::contact_shadows::ContactShadows;
 use crate::{resources::prepare_atmosphere_buffers, skin::skin_uniforms_from_world};
 use alloc::sync::Arc;
+use arrayvec::ArrayVec;
 use bevy_asset::uuid::Uuid;
 use bevy_asset::{embedded_asset, load_embedded_asset, AssetId, AssetIndex, AssetServer};
 use bevy_camera::visibility::NoCpuCulling;
@@ -4137,6 +4138,13 @@ struct MorphedSkinnedUniformBindGroupKey {
     morph_descriptors: Option<BufferId>,
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct LightmappedBindGroupKey {
+    model: BufferId,
+    metadata: BufferId,
+    lightmaps: ArrayVec<(TextureViewId, SamplerId), LIGHTMAPS_PER_SLAB>,
+}
+
 /// Local cache of per-mesh bind groups reused across frames by [`prepare_mesh_bind_groups`].
 #[derive(Default)]
 pub struct MeshBindGroupCache {
@@ -4146,6 +4154,7 @@ pub struct MeshBindGroupCache {
     morphed_skinned_storage: TwoFrameCache<MorphedSkinnedStorageBindGroupKey, MeshBindGroupPair>,
     morphed_uniform: TwoFrameCache<MorphedUniformBindGroupKey, MeshBindGroupPair>,
     morphed_skinned_uniform: TwoFrameCache<MorphedSkinnedUniformBindGroupKey, MeshBindGroupPair>,
+    lightmapped: TwoFrameCache<LightmappedBindGroupKey, BindGroup>,
 }
 
 impl MeshBindGroupCache {
@@ -4156,6 +4165,7 @@ impl MeshBindGroupCache {
         self.morphed_skinned_storage.begin_frame();
         self.morphed_uniform.begin_frame();
         self.morphed_skinned_uniform.begin_frame();
+        self.lightmapped.begin_frame();
     }
 
     fn evict_unused(&mut self) {
@@ -4165,6 +4175,7 @@ impl MeshBindGroupCache {
         self.morphed_skinned_storage.evict_unused();
         self.morphed_uniform.evict_unused();
         self.morphed_skinned_uniform.evict_unused();
+        self.lightmapped.evict_unused();
     }
 }
 
@@ -4401,19 +4412,28 @@ fn prepare_mesh_bind_groups_for_phase(
         // Create lightmap bindgroups. There will be one bindgroup for each slab.
         let bindless_supported = render_lightmaps.bindless_supported;
         for (lightmap_slab_id, lightmap_slab) in render_lightmaps.slabs.iter().enumerate() {
+            let lightmapped_key = model_buffer_id.map(|model| LightmappedBindGroupKey {
+                model,
+                metadata: metadata_id,
+                lightmaps: lightmap_slab.binding_ids(),
+            });
             groups.lightmaps.insert(
                 (
                     metadata_slab_id,
                     LightmapSlabIndex(NonMaxU32::new(lightmap_slab_id as u32).unwrap()),
                 ),
-                layouts.lightmapped(
-                    render_device,
-                    pipeline_cache,
-                    &model,
-                    metadata_buffer,
-                    lightmap_slab,
-                    bindless_supported,
-                ),
+                bind_group_cache
+                    .lightmapped
+                    .get_or_create(lightmapped_key, || {
+                        layouts.lightmapped(
+                            render_device,
+                            pipeline_cache,
+                            &model,
+                            metadata_buffer,
+                            lightmap_slab,
+                            bindless_supported,
+                        )
+                    }),
             );
         }
     }
