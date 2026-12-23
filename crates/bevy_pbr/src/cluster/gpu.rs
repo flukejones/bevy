@@ -240,9 +240,6 @@ pub struct ClusterMetadata {
     /// The total number of clustered decals, set by the CPU.
     decal_count: u32,
 
-    /// The current maximum size of the Z-slice list.
-    z_slice_list_capacity: u32,
-
     /// The current size of the clustered object index list.
     ///
     /// This is set to 0 by the CPU, and the GPU updates it with the computed
@@ -345,11 +342,6 @@ pub(crate) struct RenderViewClusteringReadbackData {
 
 /// Data associated with reading back clustering statistics for a single view.
 struct ViewClusteringReadbackData {
-    /// The current capacity of the Z slice list.
-    ///
-    /// This starts out at the default size as specified by the allocation and
-    /// can grow based on the results of GPU readback.
-    z_slice_list_capacity: usize,
     /// The current capacity of the clustered object index list.
     ///
     /// This starts out at the default size as specified by the allocation and
@@ -378,12 +370,10 @@ struct ViewClusteringLastFrameStatistics {
 impl ViewClusteringReadbackData {
     /// Creates a new [`ViewClusteringReadbackData`] for a view.
     ///
-    /// The [`Self::z_slice_list_capacity`] and
-    /// [`Self::max_index_list_capacity`] are calculated based on the initial
-    /// capacities that the application set in the [`GlobalClusterGpuSettings`].
+    /// The [`Self::max_index_list_capacity`] is based on the initial capacity
+    /// that the application set in the [`GlobalClusterGpuSettings`].
     fn new(settings: &GlobalClusterGpuSettings) -> ViewClusteringReadbackData {
         ViewClusteringReadbackData {
-            z_slice_list_capacity: settings.initial_z_slice_list_capacity,
             max_index_list_capacity: settings.initial_index_list_capacity,
             metadata_staging_free_buffers: vec![],
             last_frame_statistics: None,
@@ -404,24 +394,6 @@ impl ViewClusteringReadbackData {
     /// Updates this [`ViewClusteringReadbackData`] with new information from
     /// the given metadata read back from the GPU.
     fn update_from_metadata(&mut self, gpu_clustering_metadata: &ClusterMetadata) {
-        // Schedule a resize of the Z slice list if the GPU overflowed.
-        if self.z_slice_list_capacity
-            < gpu_clustering_metadata.indirect_draw_params.instance_count as usize
-        {
-            let new_capacity = gpu_clustering_metadata
-                .indirect_draw_params
-                .instance_count
-                .next_power_of_two();
-            warn!(
-                "Resizing the view clustering Z slice list from a capacity of {0} elements to \
-                a capacity of {1} elements. The scene lighting may have been corrupted for a \
-                few frames. To avoid this, set the `gpu_clustering.z_slice_list_capacity` field \
-                on the `GlobalClusterSettings` resource to at least {1}.",
-                self.z_slice_list_capacity, new_capacity
-            );
-            self.z_slice_list_capacity = new_capacity as usize;
-        }
-
         // Schedule a resize of the index slice list if the GPU overflowed.
         if self.max_index_list_capacity < gpu_clustering_metadata.index_list_capacity as usize {
             let new_capacity = gpu_clustering_metadata
@@ -1683,6 +1655,14 @@ pub(crate) fn prepare_clusters_for_gpu_clustering(
         // Light textures share the decal buffer but aren't clusterable objects.
         let decal_count = render_clustered_decals.clusterable_decal_count() as u32;
 
+        // Reserve space for every object to cover every Z slice, so that the
+        // list can't overflow.
+        let clusterable_object_count =
+            clustered_light_count + reflection_probe_count + irradiance_volume_count + decal_count;
+        let z_slice_list_capacity = (clusterable_object_count as usize
+            * extracted_cluster_config.dimensions.z as usize)
+            .max(global_cluster_settings_gpu.initial_z_slice_list_capacity);
+
         let new_metadata = ClusterMetadata {
             indirect_draw_params: ClusterRasterIndirectDrawParams {
                 index_count: 6,
@@ -1697,7 +1677,6 @@ pub(crate) fn prepare_clusters_for_gpu_clustering(
             irradiance_volume_count,
             decal_count,
             index_list_capacity: view_clustering_buffer_size_data.max_index_list_capacity as u32,
-            z_slice_list_capacity: view_clustering_buffer_size_data.z_slice_list_capacity as u32,
             farthest_z: 0,
         };
 
@@ -1718,18 +1697,10 @@ pub(crate) fn prepare_clusters_for_gpu_clustering(
         }
 
         if let Some(mut b) = maybe_existing_buffers {
-            b.update(
-                new_metadata,
-                view_clustering_buffer_size_data.z_slice_list_capacity,
-                cluster_count,
-            );
+            b.update(new_metadata, z_slice_list_capacity, cluster_count);
         } else {
             let mut b = ViewGpuClusteringBuffers::new();
-            b.update(
-                new_metadata,
-                view_clustering_buffer_size_data.z_slice_list_capacity,
-                cluster_count,
-            );
+            b.update(new_metadata, z_slice_list_capacity, cluster_count);
             entity_commands.insert(b);
         }
     }

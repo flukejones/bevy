@@ -56,13 +56,11 @@ pub struct GlobalClusterSettings {
 pub struct GlobalClusterGpuSettings {
     /// The initial capacity of the list of Z slices.
     ///
-    /// If there are too many clusterable objects on screen, this can overflow.
-    /// Bevy will detect this situation and resize it, but you might see a few
-    /// incorrect frames before Bevy resizes the list. To avoid this issue, you
-    /// can set this to a higher value.
+    /// Bevy grows the list as needed to fit every clusterable object. Setting
+    /// this to a higher value avoids reallocations as objects are added.
     ///
     /// The default value is
-    /// `bevy::pbr::cluster::GPU_CLUSTERING_INITIAL_Z_SLICE_LIST_SIZE`.
+    /// `bevy::pbr::cluster::GPU_CLUSTERING_INITIAL_Z_SLICE_LIST_CAPACITY`.
     pub initial_z_slice_list_capacity: usize,
 
     /// The initial capacity of the list of clusterable objects.
