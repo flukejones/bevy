@@ -20,7 +20,8 @@ use bevy_window::{
 };
 use core::num::NonZero;
 use wgpu::{
-    SurfaceConfiguration, SurfaceTargetUnsafe, TextureFormat, TextureUsages, TextureViewDescriptor,
+    PollType, SurfaceConfiguration, SurfaceTargetUnsafe, TextureFormat, TextureUsages,
+    TextureViewDescriptor,
 };
 
 pub mod screenshot;
@@ -434,6 +435,7 @@ pub fn prepare_windows(
     sorted_cameras: Res<crate::camera::SortedCameras>,
     #[cfg(target_os = "linux")] render_instance: Res<RenderInstance>,
 ) {
+    let mut any_occluded = false;
     for (main_entity, mut window, maybe_surface_data) in &mut windows {
         // Skip acquiring a swap-chain texture for windows that no camera
         // targets. This avoids a wasted clear pass in
@@ -524,12 +526,23 @@ pub fn prepare_windows(
                 };
                 window.set_swapchain_texture(frame, surface_data.texture_view_format);
             }
-            wgpu::CurrentSurfaceTexture::Occluded => {}
+            wgpu::CurrentSurfaceTexture::Occluded => any_occluded = true,
             other => {
                 bevy_log::error!("Couldn't get swap chain texture: {other:?}");
             }
         }
         window.swap_chain_texture_format = Some(surface_data.configuration.format);
+    }
+
+    // Acquiring a swap chain texture also makes the CPU wait for the GPU. When every window is
+    // hidden, frames would pile up without limit if the GPU takes longer over them than the CPU.
+    if any_occluded
+        && !windows
+            .iter()
+            .any(|(_, window, _)| window.has_swapchain_texture())
+        && let Err(error) = render_device.poll(PollType::wait_indefinitely())
+    {
+        warn_once!("Couldn't wait for the GPU while every window is hidden: {error}");
     }
 }
 
