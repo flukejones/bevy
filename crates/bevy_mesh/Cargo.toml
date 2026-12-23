@@ -38,8 +38,6 @@ thiserror = { version = "2", default-features = false }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 derive_more = { version = "2", default-features = false, features = ["from"] }
 half = { version = "2.4.1", features = ["bytemuck"] }
-encase = { version = "0.13", optional = true }
-glam = { version = "0.34.2", default-features = false, optional = true }
 
 [dev-dependencies]
 approx = "0.5"
@@ -49,7 +47,7 @@ serde_json = "1.0.140"
 default = []
 ## Adds serialization support through `serde`.
 serialize = ["dep:serde", "wgpu-types/serde", "half/serde"]
-morph = ["dep:encase", "glam/encase-013"]
+morph = []
 
 [lints]
 workspace = true

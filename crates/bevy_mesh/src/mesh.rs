@@ -9,7 +9,7 @@ use super::{
     VertexAttributeValues, VertexBufferLayout,
 };
 #[cfg(feature = "morph")]
-use crate::morph::MorphAttributes;
+use crate::morph::{MorphAttributes, MorphTargets};
 use crate::AttributeQuantization;
 #[cfg(feature = "serialize")]
 use crate::SerializedMeshAttributeData;
@@ -238,7 +238,7 @@ pub struct Mesh {
     attributes: MeshExtractableData<BTreeMap<MeshVertexAttributeId, MeshAttributeData>>,
     indices: MeshExtractableData<Indices>,
     #[cfg(feature = "morph")]
-    morph_targets: MeshExtractableData<Vec<MorphAttributes>>,
+    morph_targets: MeshExtractableData<MorphTargets>,
     #[cfg(feature = "morph")]
     morph_target_names: MeshExtractableData<Vec<String>>,
     pub asset_usage: RenderAssetUsages,
@@ -948,20 +948,6 @@ impl Mesh {
         })
     }
 
-    /// If any morph displacements are present, returns them as a
-    /// [`MorphAttributes`] array.
-    ///
-    /// # Panics
-    /// Panics when the mesh data has already been extracted to the render
-    /// world.
-    #[cfg(feature = "morph")]
-    pub fn get_morph_targets(&self) -> Option<&[MorphAttributes]> {
-        self.morph_targets
-            .as_ref_option()
-            .expect(MESH_EXTRACTED_ERROR)
-            .map(|morph_attributes| &morph_attributes[..])
-    }
-
     /// Get this `Mesh`'s [`MeshVertexBufferLayout`], used in `SpecializedMeshPipeline`.
     ///
     /// # Panics
@@ -1503,6 +1489,11 @@ impl Mesh {
             }
         }
 
+        #[cfg(feature = "morph")]
+        if let Ok(morph_targets) = self.try_morph_targets() {
+            self.try_set_morph_targets(morph_targets.of_vertices(indices.iter()))?;
+        }
+
         Ok(())
     }
 
@@ -1553,6 +1544,8 @@ impl Mesh {
         #[derive(Copy, Clone)]
         struct VertexRef<'a> {
             mesh_attributes: &'a BTreeMap<MeshVertexAttributeId, MeshAttributeData>,
+            #[cfg(feature = "morph")]
+            morph_attributes: &'a [MorphAttributes],
             i: usize,
         }
         impl<'a> VertexRef<'a> {
@@ -1568,6 +1561,12 @@ impl Mesh {
         impl<'a> PartialEq for VertexRef<'a> {
             fn eq(&self, other: &Self) -> bool {
                 assert!(ptr::eq(self.mesh_attributes, other.mesh_attributes));
+                #[cfg(feature = "morph")]
+                if cast_slice::<_, u8>(self.morph_attributes)
+                    != cast_slice::<_, u8>(other.morph_attributes)
+                {
+                    return false;
+                }
                 for values in self.mesh_attributes.values() {
                     if values.values.get_bytes_at(self.i) != values.values.get_bytes_at(other.i) {
                         return false;
@@ -1582,6 +1581,8 @@ impl Mesh {
                 for values in self.mesh_attributes.values() {
                     values.values.get_bytes_at(self.i).hash(state);
                 }
+                #[cfg(feature = "morph")]
+                cast_slice::<_, u8>(self.morph_attributes).hash(state);
             }
         }
 
@@ -1602,6 +1603,11 @@ impl Mesh {
             })
             .collect();
 
+        #[cfg(feature = "morph")]
+        let morph_targets = self.try_morph_targets().ok();
+        #[cfg(feature = "morph")]
+        let mut unique_vertices = Vec::new();
+
         let mut vertex_to_new_index: HashMap<VertexRef, u32> = HashMap::new();
         let mut indices = Vec::with_capacity(self.count_vertices());
         for i in 0..self.count_vertices() {
@@ -1611,6 +1617,8 @@ impl Mesh {
                 .expect("The number of vertices exceeds u32::MAX");
             let vertex_ref = VertexRef {
                 mesh_attributes: old_attributes,
+                #[cfg(feature = "morph")]
+                morph_attributes: morph_targets.map_or(&[], |targets| targets.at_vertex(i)),
                 i,
             };
             let j = match vertex_to_new_index.entry(vertex_ref) {
@@ -1618,6 +1626,8 @@ impl Mesh {
                 hash_map::Entry::Vacant(e) => {
                     e.insert(len);
                     vertex_ref.push_to(&mut new_attributes);
+                    #[cfg(feature = "morph")]
+                    unique_vertices.push(i);
                     len
                 }
             };
@@ -1629,6 +1639,10 @@ impl Mesh {
             v.values.shrink_to_fit();
         }
 
+        #[cfg(feature = "morph")]
+        if let Some(morph_targets) = morph_targets {
+            self.try_set_morph_targets(morph_targets.of_vertices(unique_vertices))?;
+        }
         self.attributes = MeshExtractableData::Data(new_attributes);
         self.indices = MeshExtractableData::Data(Indices::U32(indices));
 
@@ -2884,7 +2898,7 @@ impl Mesh {
     /// Panics when the mesh data has already been extracted to `RenderWorld`. To handle
     /// this as an error use [`Mesh::try_set_morph_targets`]
     #[cfg(feature = "morph")]
-    pub fn set_morph_targets(&mut self, morph_targets: Vec<MorphAttributes>) {
+    pub fn set_morph_targets(&mut self, morph_targets: MorphTargets) {
         self.try_set_morph_targets(morph_targets)
             .expect(MESH_EXTRACTED_ERROR);
     }
@@ -2895,7 +2909,7 @@ impl Mesh {
     #[cfg(feature = "morph")]
     pub fn try_set_morph_targets(
         &mut self,
-        morph_targets: Vec<MorphAttributes>,
+        morph_targets: MorphTargets,
     ) -> Result<(), MeshAccessError> {
         self.morph_targets.replace(Some(morph_targets))?;
         Ok(())
@@ -2908,7 +2922,7 @@ impl Mesh {
     /// Panics when the mesh data has already been extracted to `RenderWorld`. To handle
     /// this as an error use [`Mesh::try_morph_targets`]
     #[cfg(feature = "morph")]
-    pub fn morph_targets(&self) -> Option<&Vec<MorphAttributes>> {
+    pub fn morph_targets(&self) -> Option<&MorphTargets> {
         self.morph_targets
             .as_ref_option()
             .expect(MESH_EXTRACTED_ERROR)
@@ -2920,7 +2934,7 @@ impl Mesh {
     /// Returns an error if the mesh data has been extracted to `RenderWorld`or
     /// if the morph targets do not exist.
     #[cfg(feature = "morph")]
-    pub fn try_morph_targets(&self) -> Result<&Vec<MorphAttributes>, MeshAccessError> {
+    pub fn try_morph_targets(&self) -> Result<&MorphTargets, MeshAccessError> {
         self.morph_targets.as_ref()
     }
 
@@ -2936,7 +2950,7 @@ impl Mesh {
     /// this as an error use [`Mesh::try_with_morph_targets`]
     #[must_use]
     #[cfg(feature = "morph")]
-    pub fn with_morph_targets(mut self, morph_targets: Vec<MorphAttributes>) -> Self {
+    pub fn with_morph_targets(mut self, morph_targets: MorphTargets) -> Self {
         self.set_morph_targets(morph_targets);
         self
     }
@@ -2951,7 +2965,7 @@ impl Mesh {
     #[cfg(feature = "morph")]
     pub fn try_with_morph_targets(
         mut self,
-        morph_targets: Vec<MorphAttributes>,
+        morph_targets: MorphTargets,
     ) -> Result<Self, MeshAccessError> {
         self.try_set_morph_targets(morph_targets)?;
         Ok(self)
@@ -3247,6 +3261,8 @@ mod tests {
     #[cfg(feature = "serialize")]
     use super::SerializedMesh;
     use crate::mesh::{Indices, MeshWindingInvertError, VertexAttributeValues};
+    #[cfg(feature = "morph")]
+    use crate::morph::{MorphAttributes, MorphTargets};
     use crate::{
         AttributeQuantization, MeshAttributeCompressionFlags, MeshVertexAttribute,
         PrimitiveTopology,
@@ -3710,6 +3726,35 @@ mod tests {
         };
         assert_eq!(&positions, new_positions);
         assert_eq!(&uvs, new_uvs);
+    }
+
+    #[cfg(feature = "morph")]
+    #[test]
+    fn merge_duplicate_vertices_with_morph_targets() {
+        let raise = |height| MorphAttributes::new(0, Vec3::Y * height, Vec3::ZERO, Vec3::ZERO);
+        // The first two vertices are the same. The third differs from them only
+        // in its morph target.
+        let morph_targets: MorphTargets = [(0, raise(1.0)), (1, raise(1.0)), (2, raise(2.0))]
+            .into_iter()
+            .collect();
+        let mut mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0, 0.0, 0.0]; 3])
+        .with_morph_targets(morph_targets.clone());
+
+        mesh.merge_duplicate_vertices().unwrap();
+        assert_eq!(
+            mesh.indices().unwrap().iter().collect::<Vec<_>>(),
+            [0, 0, 1]
+        );
+        let merged = mesh.morph_targets().unwrap();
+        assert_eq!(merged.attributes(), [raise(1.0), raise(2.0)]);
+        assert_eq!(merged.at_vertex(1), [raise(2.0)]);
+
+        mesh.duplicate_vertices();
+        assert_eq!(mesh.morph_targets().unwrap(), &morph_targets);
     }
 
     #[test]
