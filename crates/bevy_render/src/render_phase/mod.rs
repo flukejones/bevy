@@ -395,7 +395,7 @@ struct RenderMultidrawableBatchSetGpuInstanceRemovalResult {
     displaced_instance: Option<(RenderBinnedMeshInstanceIndex, GpuRenderBinnedMeshInstance)>,
 }
 
-/// The number of threads per workgroup in the `allocate_uniforms` shader.
+/// The number of threads per workgroup in the `unpack_scene` shader.
 pub const UNIFORM_ALLOCATION_WORKGROUP_SIZE: u32 = 256;
 
 /// A collection of mesh instances that can be drawn together, sorted into bins.
