@@ -44,12 +44,13 @@ struct MorphDescriptor {
     /// The index of the first morph target weight in the `prev_morph_weights`
     /// array.
     prev_weights_offset: u32,
-    /// The index of the first morph target for this mesh in the
-    /// `MorphAttributes` array.
-    targets_offset: u32,
-    /// The number of vertices in the mesh.
-    vertex_count: u32,
-    /// The number of morph targets this mesh has.
+    /// The index of the element in the `morph_targets` array that holds the
+    /// first displacement indices for this mesh.
+    indices_offset: u32,
+    /// The index of the element in the `morph_targets` array that starts the
+    /// first displacement for this mesh.
+    displacements_offset: u32,
+    /// The number of morph target weights this mesh has.
     weight_count: u32,
 };
 
@@ -58,16 +59,10 @@ struct MorphDescriptor {
 struct MorphAttributes {
     /// The position delta.
     position: vec3<f32>,
-    /// Padding, to ensure that each `vec3<f32>` is aligned to 16 bytes.
-    pad_a: f32,
     /// The normal delta.
     normal: vec3<f32>,
-    /// Padding, to ensure that each `vec3<f32>` is aligned to 16 bytes.
-    pad_b: f32,
     /// The tangent delta.
     tangent: vec3<f32>,
-    /// Padding, to ensure that each `vec3<f32>` is aligned to 16 bytes.
-    pad_c: f32,
 };
 
 // [2^0, 2^16)

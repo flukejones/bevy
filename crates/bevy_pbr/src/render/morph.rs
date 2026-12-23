@@ -3,9 +3,10 @@ use core::{iter, mem};
 use bevy_camera::visibility::ViewVisibility;
 use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::prelude::*;
-use bevy_mesh::morph::{MeshMorphWeights, MorphWeights, MAX_MORPH_WEIGHTS};
+use bevy_mesh::morph::{MeshMorphWeights, MorphWeights};
 use bevy_platform::collections::hash_map::Entry;
 use bevy_render::mesh::allocator::MeshAllocator;
+use bevy_render::mesh::morph::{morph_index_element_count, MAX_MORPH_WEIGHTS};
 use bevy_render::mesh::RenderMesh;
 use bevy_render::render_asset::RenderAssets;
 use bevy_render::render_resource::ShaderType;
@@ -179,12 +180,13 @@ pub struct GpuMorphDescriptor {
     /// The index of the first morph target weight in the `prev_morph_weights`
     /// array.
     pub prev_weights_offset: u32,
-    /// The index of the first morph target for this mesh in the
-    /// `MorphAttributes` array.
-    pub targets_offset: u32,
-    /// The number of vertices in the mesh.
-    pub vertex_count: u32,
-    /// The number of morph targets this mesh has.
+    /// The index of the element in the `morph_targets` array that holds the
+    /// first displacement indices for this mesh.
+    pub indices_offset: u32,
+    /// The index of the element in the `morph_targets` array that starts the
+    /// first displacement for this mesh.
+    pub displacements_offset: u32,
+    /// The number of morph target weights this mesh has.
     pub weight_count: u32,
 }
 
@@ -379,11 +381,12 @@ pub fn prepare_morph_descriptors(
         };
 
         // Create our morph descriptor.
+        let indices_offset = morph_targets_slice.range.start;
         let morph_descriptor = GpuMorphDescriptor {
             current_weights_offset: morph_target_info.current_weight_offset,
             prev_weights_offset: morph_target_info.prev_weight_offset.unwrap_or(!0),
-            targets_offset: morph_targets_slice.range.start,
-            vertex_count: mesh.vertex_count,
+            indices_offset,
+            displacements_offset: indices_offset + morph_index_element_count(mesh.vertex_count),
             weight_count: morph_target_info.weight_count,
         };
 

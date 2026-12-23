@@ -7,8 +7,7 @@ import package::{
         mesh_bindings::mesh,
         mesh_functions,
         skinning,
-        morph,
-        morph::{morph_position, morph_normal, morph_tangent},
+        morph::{morph_attributes, morph_prev_position},
         mesh_view_bindings::view,
         view_transformations::position_world_to_clip,
     },
@@ -27,20 +26,12 @@ fn morph_vertex(vertex_in: UncompressedVertex, instance_index: u32) -> Uncompres
     var vertex = vertex_in;
     let first_vertex = mesh[instance_index].first_vertex_index;
     let vertex_index = vertex.index - first_vertex;
-    let morph_descriptor_index  = mesh[instance_index].morph_descriptor_index;
-
-    let weight_count = morph::layer_count(morph_descriptor_index);
-    for (var i: u32 = 0u; i < weight_count; i ++) {
-        let weight = morph::weight_at(i, morph_descriptor_index);
-        if weight == 0.0 {
-            continue;
-        }
-        vertex.position += weight * morph_position(vertex_index, i, morph_descriptor_index);
+    let displacement = morph_attributes(vertex_index, mesh[instance_index].morph_descriptor_index);
+    vertex.position += displacement.position;
 @if(VERTEX_NORMALS)
-        vertex.normal += weight * morph_normal(vertex_index, i, morph_descriptor_index);
+    vertex.normal += displacement.normal;
 @if(VERTEX_TANGENTS)
-        vertex.tangent += vec4(weight * morph_tangent(vertex_index, i, morph_descriptor_index), 0.0);
-    }
+    vertex.tangent += vec4(displacement.tangent, 0.0);
     return vertex;
 }
 
@@ -56,17 +47,12 @@ fn morph_prev_vertex(vertex_in: UncompressedVertex, instance_index: u32) -> Unco
     var vertex = vertex_in;
     let first_vertex = mesh[instance_index].first_vertex_index;
     let vertex_index = vertex.index - first_vertex;
-    let morph_descriptor_index  = mesh[instance_index].morph_descriptor_index;
-    let weight_count = morph::layer_count(morph_descriptor_index);
-    for (var i: u32 = 0u; i < weight_count; i ++) {
-        let weight = morph::prev_weight_at(i, morph_descriptor_index);
-        if weight == 0.0 {
-            continue;
-        }
-        vertex.position += weight * morph_position(vertex_index, i, morph_descriptor_index);
-        // Don't bother morphing normals and tangents; we don't need them for
-        // motion vector calculation.
-    }
+    // Don't bother morphing normals and tangents; we don't need them for
+    // motion vector calculation.
+    vertex.position += morph_prev_position(
+        vertex_index,
+        mesh[instance_index].morph_descriptor_index,
+    );
     return vertex;
 }
 

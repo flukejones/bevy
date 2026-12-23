@@ -4,41 +4,6 @@ use bevy_ecs::prelude::*;
 use bevy_math::Vec3;
 use bevy_reflect::prelude::*;
 use bytemuck::{Pod, Zeroable};
-use encase::ShaderType;
-use thiserror::Error;
-
-/// The maximum size of the morph target texture, if morph target textures are
-/// in use on the current platform.
-pub const MAX_TEXTURE_WIDTH: u32 = 2048;
-
-/// Max target count available for [morph targets](MorphWeights).
-pub const MAX_MORPH_WEIGHTS: usize = 256;
-
-/// The maximum number of morph target components, if morph target textures are
-/// in use on the current platform.
-///
-/// NOTE: "component" refers to the element count of math objects,
-/// Vec3 has 3 components, Mat2 has 4 components.
-const MAX_COMPONENTS: u32 = MAX_TEXTURE_WIDTH * MAX_TEXTURE_WIDTH;
-
-#[derive(Error, Clone, Debug)]
-pub enum MorphBuildError {
-    #[error(
-        "Too many vertex components in morph target, max is {MAX_COMPONENTS}, \
-        got {vertex_count}×{component_count} = {}",
-        *vertex_count * *component_count as usize
-    )]
-    TooManyAttributes {
-        vertex_count: usize,
-        component_count: u32,
-    },
-    #[error(
-        "Bevy only supports up to {} morph targets (individual poses), tried to \
-        create a model with {target_count} morph targets",
-        MAX_MORPH_WEIGHTS
-    )]
-    TooManyTargets { target_count: usize },
-}
 
 /// Controls the [morph targets] for all child [`Mesh3d`](crate::Mesh3d)
 /// entities. In most cases, [`MorphWeights`] should be considered the "source
@@ -61,7 +26,7 @@ pub enum MorphBuildError {
 /// # struct Mesh3d(Handle<Mesh>);
 /// fn setup(mut commands: Commands, mesh_handle: Handle<Mesh>) {
 ///     // Create the `MorphWeights` component.
-///     let weights_component = MorphWeights::new(vec![0.0, 0.5, 1.0], None).unwrap();
+///     let weights_component = MorphWeights::new(vec![0.0, 0.5, 1.0], None);
 ///
 ///     // Spawn an entity that contains the `MorphWeights` component.
 ///     let weights_entity = commands.spawn(weights_component).id();
@@ -85,18 +50,11 @@ pub struct MorphWeights {
 }
 
 impl MorphWeights {
-    pub fn new(
-        weights: Vec<f32>,
-        first_mesh: Option<Handle<Mesh>>,
-    ) -> Result<Self, MorphBuildError> {
-        if weights.len() > MAX_MORPH_WEIGHTS {
-            let target_count = weights.len();
-            return Err(MorphBuildError::TooManyTargets { target_count });
-        }
-        Ok(MorphWeights {
+    pub fn new(weights: Vec<f32>, first_mesh: Option<Handle<Mesh>>) -> Self {
+        MorphWeights {
             weights,
             first_mesh,
-        })
+        }
     }
     /// The first child [`Mesh3d`](crate::Mesh3d) primitive controlled by these weights.
     /// This can be used to look up metadata information such as [`Mesh::morph_target_names`].
@@ -129,55 +87,117 @@ pub enum MeshMorphWeights {
     Reference(#[entities] Entity),
 }
 
-/// Attributes **differences** used for morph targets.
-#[derive(Copy, Clone, PartialEq, Debug, Reflect, ShaderType, Pod, Zeroable, Default)]
+/// Attributes **differences** between the base mesh and one morph target, at one
+/// vertex.
+#[derive(Copy, Clone, PartialEq, Debug, Reflect, Pod, Zeroable, Default)]
 #[reflect(Clone, Default)]
 #[repr(C)]
 pub struct MorphAttributes {
     /// The vertex position difference between base mesh and this target.
     pub position: Vec3,
-    /// Padding to ensure that vectors start on 16-byte boundaries.
-    pub pad_a: f32,
+    /// The index of the morph target, and so of its weight in [`MorphWeights`].
+    pub target: u32,
     /// The vertex normal difference between base mesh and this target.
     pub normal: Vec3,
     /// Padding to ensure that vectors start on 16-byte boundaries.
-    pub pad_b: f32,
+    pub pad_a: f32,
     /// The vertex tangent difference between base mesh and this target.
     ///
     /// Note that tangents are a `Vec4`, but only the `xyz` components are
     /// animated, as the `w` component is the sign and cannot be animated.
     pub tangent: Vec3,
     /// Padding to ensure that vectors start on 16-byte boundaries.
-    pub pad_c: f32,
+    pub pad_b: f32,
 }
 
-impl From<[Vec3; 3]> for MorphAttributes {
-    fn from([position, normal, tangent]: [Vec3; 3]) -> Self {
+impl MorphAttributes {
+    pub fn new(target: u32, position: Vec3, normal: Vec3, tangent: Vec3) -> Self {
         MorphAttributes {
             position,
+            target,
             normal,
             tangent,
-            pad_a: 0.0,
-            pad_b: 0.0,
-            pad_c: 0.0,
+            ..Default::default()
         }
     }
 }
 
-impl MorphAttributes {
-    /// How many components `MorphAttributes` has.
-    ///
-    /// Each `Vec3` has 3 components, we have 3 `Vec3`, for a total of 9.
-    pub const COMPONENT_COUNT: usize = 9;
+/// The [morph targets] of a mesh.
+///
+/// This stores [`MorphAttributes`] only for the vertices that each target
+/// changes. A mesh can therefore have many targets that each change a small part
+/// of it.
+///
+/// Collect this from pairs of a vertex index and its [`MorphAttributes`]. The
+/// pairs can be in any order. If several have the same vertex and target, their
+/// differences add up.
+///
+/// ```
+/// # use bevy_math::Vec3;
+/// # use bevy_mesh::morph::*;
+/// let raise = |target| MorphAttributes::new(target, Vec3::Y, Vec3::ZERO, Vec3::ZERO);
+/// let targets: MorphTargets = [(2, raise(1)), (0, raise(0)), (2, raise(0))]
+///     .into_iter()
+///     .collect();
+///
+/// assert_eq!(targets.at_vertex(1), []);
+/// assert_eq!(targets.at_vertex(2), [raise(0), raise(1)]);
+/// ```
+///
+/// [morph targets]: https://en.wikipedia.org/wiki/Morph_target_animation
+#[derive(Clone, PartialEq, Debug, Reflect, Default)]
+#[reflect(Clone, Default)]
+pub struct MorphTargets {
+    /// For each vertex up to the last that changes, the index of its first
+    /// attributes.
+    first_attributes: Vec<u32>,
+    /// Sorted by vertex, and then by target.
+    attributes: Vec<MorphAttributes>,
+}
 
-    pub fn new(position: Vec3, normal: Vec3, tangent: Vec3) -> Self {
-        MorphAttributes {
-            position,
-            normal,
-            tangent,
-            pad_a: 0.0,
-            pad_b: 0.0,
-            pad_c: 0.0,
+impl MorphTargets {
+    /// The attributes that change the given vertex, in order of their targets.
+    pub fn at_vertex(&self, vertex: usize) -> &[MorphAttributes] {
+        let [start, end] = [vertex, vertex + 1].map(|vertex| self.first_attributes(vertex));
+        &self.attributes[start as usize..end as usize]
+    }
+
+    /// The index in [`Self::attributes`] of the first attributes that change the
+    /// given vertex, or any vertex after it.
+    pub fn first_attributes(&self, vertex: usize) -> u32 {
+        self.first_attributes
+            .get(vertex)
+            .copied()
+            .unwrap_or(self.attributes.len() as u32)
+    }
+
+    /// The attributes of all vertices, in order of the vertices.
+    pub fn attributes(&self) -> &[MorphAttributes] {
+        &self.attributes
+    }
+}
+
+impl FromIterator<(usize, MorphAttributes)> for MorphTargets {
+    fn from_iter<T: IntoIterator<Item = (usize, MorphAttributes)>>(attributes: T) -> Self {
+        let mut attributes: Vec<_> = attributes
+            .into_iter()
+            .filter(|(_, attributes)| {
+                [attributes.position, attributes.normal, attributes.tangent] != [Vec3::ZERO; 3]
+            })
+            .collect();
+        attributes.sort_by_key(|(vertex, attributes)| (*vertex, attributes.target));
+
+        let mut first_attributes = Vec::new();
+        for (index, (vertex, _)) in attributes.iter().enumerate() {
+            first_attributes.resize(vertex + 1, index as u32);
+        }
+
+        MorphTargets {
+            first_attributes,
+            attributes: attributes
+                .into_iter()
+                .map(|(_, attributes)| attributes)
+                .collect(),
         }
     }
 }
