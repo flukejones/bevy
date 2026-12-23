@@ -2,7 +2,7 @@ import package::render::{
     mesh_bindings::mesh,
     mesh_functions,
     skinning,
-    morph::{morph_position, morph_normal, morph_tangent},
+    morph::morph_attributes,
     forward_io::{Vertex, UncompressedVertex, VertexOutput, decompress_vertex},
     view_transformations::position_world_to_clip,
 };
@@ -14,20 +14,12 @@ fn morph_vertex(vertex_in: UncompressedVertex, instance_index: u32) -> Uncompres
     var vertex = vertex_in;
     let first_vertex = mesh[instance_index].first_vertex_index;
     let vertex_index = vertex.index - first_vertex;
-    let morph_descriptor_index = mesh[instance_index].morph_descriptor_index;
-
-    let weight_count = package::render::morph::layer_count(morph_descriptor_index);
-    for (var i: u32 = 0u; i < weight_count; i ++) {
-        let weight = package::render::morph::weight_at(i, morph_descriptor_index);
-        if weight == 0.0 {
-            continue;
-        }
-        vertex.position += weight * morph_position(vertex_index, i, morph_descriptor_index);
-        @if(VERTEX_NORMALS)
-        vertex.normal += weight * morph_normal(vertex_index, i, morph_descriptor_index);
-        @if(VERTEX_TANGENTS)
-        vertex.tangent += vec4(weight * morph_tangent(vertex_index, i, morph_descriptor_index), 0.0);
-    }
+    let displacement = morph_attributes(vertex_index, mesh[instance_index].morph_descriptor_index);
+    vertex.position += displacement.position;
+@if(VERTEX_NORMALS)
+    vertex.normal += displacement.normal;
+@if(VERTEX_TANGENTS)
+    vertex.tangent += vec4(displacement.tangent, 0.0);
     return vertex;
 }
 

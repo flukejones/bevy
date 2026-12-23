@@ -9,7 +9,7 @@ use super::{
     VertexAttributeValues, VertexBufferLayout,
 };
 #[cfg(feature = "morph")]
-use crate::morph::MorphAttributes;
+use crate::morph::MorphTargets;
 use crate::AttributeQuantization;
 #[cfg(feature = "serialize")]
 use crate::SerializedMeshAttributeData;
@@ -238,7 +238,7 @@ pub struct Mesh {
     attributes: MeshExtractableData<BTreeMap<MeshVertexAttributeId, MeshAttributeData>>,
     indices: MeshExtractableData<Indices>,
     #[cfg(feature = "morph")]
-    morph_targets: MeshExtractableData<Vec<MorphAttributes>>,
+    morph_targets: MeshExtractableData<MorphTargets>,
     #[cfg(feature = "morph")]
     morph_target_names: MeshExtractableData<Vec<String>>,
     pub asset_usage: RenderAssetUsages,
@@ -946,20 +946,6 @@ impl Mesh {
             Indices::U16(indices) => cast_slice(&indices[..]),
             Indices::U32(indices) => cast_slice(&indices[..]),
         })
-    }
-
-    /// If any morph displacements are present, returns them as a
-    /// [`MorphAttributes`] array.
-    ///
-    /// # Panics
-    /// Panics when the mesh data has already been extracted to the render
-    /// world.
-    #[cfg(feature = "morph")]
-    pub fn get_morph_targets(&self) -> Option<&[MorphAttributes]> {
-        self.morph_targets
-            .as_ref_option()
-            .expect(MESH_EXTRACTED_ERROR)
-            .map(|morph_attributes| &morph_attributes[..])
     }
 
     /// Get this `Mesh`'s [`MeshVertexBufferLayout`], used in `SpecializedMeshPipeline`.
@@ -2884,7 +2870,7 @@ impl Mesh {
     /// Panics when the mesh data has already been extracted to `RenderWorld`. To handle
     /// this as an error use [`Mesh::try_set_morph_targets`]
     #[cfg(feature = "morph")]
-    pub fn set_morph_targets(&mut self, morph_targets: Vec<MorphAttributes>) {
+    pub fn set_morph_targets(&mut self, morph_targets: MorphTargets) {
         self.try_set_morph_targets(morph_targets)
             .expect(MESH_EXTRACTED_ERROR);
     }
@@ -2895,7 +2881,7 @@ impl Mesh {
     #[cfg(feature = "morph")]
     pub fn try_set_morph_targets(
         &mut self,
-        morph_targets: Vec<MorphAttributes>,
+        morph_targets: MorphTargets,
     ) -> Result<(), MeshAccessError> {
         self.morph_targets.replace(Some(morph_targets))?;
         Ok(())
@@ -2908,7 +2894,7 @@ impl Mesh {
     /// Panics when the mesh data has already been extracted to `RenderWorld`. To handle
     /// this as an error use [`Mesh::try_morph_targets`]
     #[cfg(feature = "morph")]
-    pub fn morph_targets(&self) -> Option<&Vec<MorphAttributes>> {
+    pub fn morph_targets(&self) -> Option<&MorphTargets> {
         self.morph_targets
             .as_ref_option()
             .expect(MESH_EXTRACTED_ERROR)
@@ -2920,7 +2906,7 @@ impl Mesh {
     /// Returns an error if the mesh data has been extracted to `RenderWorld`or
     /// if the morph targets do not exist.
     #[cfg(feature = "morph")]
-    pub fn try_morph_targets(&self) -> Result<&Vec<MorphAttributes>, MeshAccessError> {
+    pub fn try_morph_targets(&self) -> Result<&MorphTargets, MeshAccessError> {
         self.morph_targets.as_ref()
     }
 
@@ -2936,7 +2922,7 @@ impl Mesh {
     /// this as an error use [`Mesh::try_with_morph_targets`]
     #[must_use]
     #[cfg(feature = "morph")]
-    pub fn with_morph_targets(mut self, morph_targets: Vec<MorphAttributes>) -> Self {
+    pub fn with_morph_targets(mut self, morph_targets: MorphTargets) -> Self {
         self.set_morph_targets(morph_targets);
         self
     }
@@ -2951,7 +2937,7 @@ impl Mesh {
     #[cfg(feature = "morph")]
     pub fn try_with_morph_targets(
         mut self,
-        morph_targets: Vec<MorphAttributes>,
+        morph_targets: MorphTargets,
     ) -> Result<Self, MeshAccessError> {
         self.try_set_morph_targets(morph_targets)?;
         Ok(self)

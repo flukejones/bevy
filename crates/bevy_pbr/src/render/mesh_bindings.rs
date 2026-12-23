@@ -2,9 +2,8 @@
 
 use arrayvec::ArrayVec;
 use bevy_math::Mat4;
-use bevy_mesh::morph::MAX_MORPH_WEIGHTS;
 use bevy_render::{
-    mesh::morph::MorphTargetsResource,
+    mesh::morph::{MorphTargetsResource, MAX_MORPH_WEIGHTS},
     render_resource::*,
     renderer::{RenderAdapter, RenderDevice},
 };
@@ -29,7 +28,7 @@ mod layout_entry {
 
     use super::{JOINT_BUFFER_SIZE, MORPH_BUFFER_SIZE};
     use crate::{render::skin, GpuMorphDescriptor, MeshUniform, LIGHTMAPS_PER_SLAB};
-    use bevy_mesh::morph::MorphAttributes;
+    use bevy_math::UVec4;
     use bevy_render::{
         mesh::MeshMetadata,
         render_resource::{
@@ -75,7 +74,7 @@ mod layout_entry {
         if skin::skins_use_uniform_buffers(limits) {
             texture_3d(TextureSampleType::Float { filterable: false })
         } else {
-            storage_buffer_read_only::<MorphAttributes>(false)
+            storage_buffer_read_only::<UVec4>(false)
         }
     }
     pub(super) fn morph_descriptors() -> BindGroupLayoutEntryBuilder {
@@ -218,9 +217,9 @@ pub struct MeshLayouts {
     /// frame's joint matrices, so that we can compute motion vectors.
     pub skinned_motion: BindGroupLayoutDescriptor,
 
-    /// Also includes the uniform and [`MorphAttributes`] for morph targets.
+    /// Also includes the uniform and [`MorphTargets`] for morph targets.
     ///
-    /// [`MorphAttributes`]: bevy_mesh::morph::MorphAttributes
+    /// [`MorphTargets`]: bevy_mesh::morph::MorphTargets
     pub morphed: BindGroupLayoutDescriptor,
 
     /// Like [`MeshLayouts::morphed`], but includes a slot for the previous
@@ -228,9 +227,9 @@ pub struct MeshLayouts {
     pub morphed_motion: BindGroupLayoutDescriptor,
 
     /// Also includes both uniforms for skinning and morph targets, also the
-    /// morph target [`MorphAttributes`] binding.
+    /// [`MorphTargets`] binding.
     ///
-    /// [`MorphAttributes`]: bevy_mesh::morph::MorphAttributes
+    /// [`MorphTargets`]: bevy_mesh::morph::MorphTargets
     pub morphed_skinned: BindGroupLayoutDescriptor,
 
     /// Like [`MeshLayouts::morphed_skinned`], but includes slots for the

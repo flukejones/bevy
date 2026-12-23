@@ -1,7 +1,7 @@
 use bevy_math::Vec3;
 use bevy_mesh::{
-    morph::MorphAttributes, Mesh, MeshVertexAttribute, VertexAttributeValues as Values,
-    VertexFormat,
+    morph::{MorphAttributes, MorphTargets},
+    Mesh, MeshVertexAttribute, VertexAttributeValues as Values, VertexFormat,
 };
 use bevy_platform::collections::HashMap;
 use gltf::{
@@ -442,12 +442,12 @@ pub(crate) fn position_bounds(primitive: &gltf::Primitive) -> (Vec3, Vec3) {
     (dequantize(bounds.min), dequantize(bounds.max))
 }
 
-/// The per-vertex displacements of each of the primitive's morph targets, in order.
+/// The displacements of the primitive's morph targets.
 pub(crate) fn morph_targets(
     primitive: &gltf::Primitive,
     buffer_data: &Vec<Vec<u8>>,
     convert_coordinates: bool,
-) -> Result<Vec<MorphAttributes>, ConvertAttributeError> {
+) -> Result<MorphTargets, ConvertAttributeError> {
     fn read<'a>(
         accessor: Option<gltf::Accessor<'a>>,
         buffer_data: &'a Vec<Vec<u8>>,
@@ -467,7 +467,7 @@ pub(crate) fn morph_targets(
     }
 
     let mut attributes = Vec::new();
-    for target in primitive.morph_targets() {
+    for (index, target) in primitive.morph_targets().enumerate() {
         let positions = read(target.positions(), buffer_data, |iter| {
             iter.into_displacements(convert_coordinates)
         })?;
@@ -481,10 +481,12 @@ pub(crate) fn morph_targets(
         let count = positions.len().max(normals.len()).max(tangents.len());
         let at = |values: &[[f32; 3]], i: usize| values.get(i).map_or(Vec3::ZERO, |&v| v.into());
         attributes.extend((0..count).map(|i| {
-            MorphAttributes::from([at(&positions, i), at(&normals, i), at(&tangents, i)])
+            let [position, normal, tangent] = [&positions, &normals, &tangents].map(|v| at(v, i));
+            let attributes = MorphAttributes::new(index as u32, position, normal, tangent);
+            (i, attributes)
         }));
     }
-    Ok(attributes)
+    Ok(attributes.into_iter().collect())
 }
 
 #[cfg(test)]
@@ -560,12 +562,11 @@ mod tests {
         );
         let buffer = [1.0f32, 2.0, 3.0].map(f32::to_le_bytes).concat();
         let primitive = gltf.meshes().next().unwrap().primitives().next().unwrap();
+        let targets = morph_targets(&primitive, &vec![buffer], true).unwrap();
+        let position = Vec3::new(-1.0, 2.0, -3.0);
         assert_eq!(
-            morph_targets(&primitive, &vec![buffer], true).unwrap(),
-            vec![
-                MorphAttributes::from([Vec3::new(-1.0, 2.0, -3.0), Vec3::ZERO, Vec3::ZERO]),
-                MorphAttributes::from([Vec3::ZERO; 3]),
-            ]
+            targets.attributes(),
+            [MorphAttributes::new(0, position, Vec3::ZERO, Vec3::ZERO)]
         );
     }
 }
