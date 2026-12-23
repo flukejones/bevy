@@ -171,6 +171,19 @@ impl MorphTargets {
             .unwrap_or(self.attributes.len() as u32)
     }
 
+    /// The targets of a mesh whose vertices are copies of the given vertices.
+    pub(crate) fn of_vertices(&self, vertices: impl IntoIterator<Item = usize>) -> Self {
+        vertices
+            .into_iter()
+            .enumerate()
+            .flat_map(|(copy, vertex)| {
+                self.at_vertex(vertex)
+                    .iter()
+                    .map(move |attributes| (copy, *attributes))
+            })
+            .collect()
+    }
+
     /// The attributes of all vertices, in order of the vertices.
     pub fn attributes(&self) -> &[MorphAttributes] {
         &self.attributes
