@@ -305,14 +305,17 @@ pub fn extract_morphs(
         if !view_visibility.get() {
             continue;
         }
-        let Ok(weights) = (match mesh_weights {
+        let weights = match mesh_weights {
             MeshMorphWeights::Reference(entity) => {
-                weights_query.get(*entity).map(MorphWeights::weights)
+                weights_query.get(*entity).map(MorphWeights::weights).ok()
             }
-            MeshMorphWeights::Value { weights } => Ok(weights.as_slice()),
-        }) else {
-            continue;
+            MeshMorphWeights::Value { weights } => Some(weights.as_slice()),
         };
+        // An instance keeps its morph descriptor even if it has no weights,
+        // because its `MeshInputUniform` stores the index of the descriptor.
+        let weights = weights
+            .filter(|weights| !weights.is_empty())
+            .unwrap_or(&[0.0]);
 
         // Write the weights to the buffer. If we're using uniform buffers, then
         // we have to pad out the buffer to its fixed length.
