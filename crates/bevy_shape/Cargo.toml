@@ -7,7 +7,7 @@ license = "MIT OR Apache-2.0"
 name = "bevy_shape"
 repository = "https://github.com/bevyengine/bevy"
 rust-version = "1.94.0"
-version = "0.20.0-dev"
+version = "0.20.1"
 
 [dependencies]
 bevy_math = { path = "../bevy_math", version = "0.20.0-dev", default-features = false }

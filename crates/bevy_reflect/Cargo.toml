@@ -1,6 +1,6 @@
 [package]
 name = "bevy_reflect"
-version = "0.20.0-dev"
+version = "0.20.1"
 edition = "2024"
 description = "Dynamically interact with Rust types"
 homepage = "https://bevy.org"
@@ -117,7 +117,7 @@ derive_more = { version = "2", default-features = false, features = ["from"] }
 serde = { version = "1", default-features = false, features = ["alloc"] }
 assert_type_match = { version = "0.1.1", optional = true }
 smallvec = { version = "1", default-features = false, optional = true }
-glam = { version = "0.34.2", default-features = false, features = [
+glam = { version = "0.33.12", default-features = false, features = [
   "serde",
   "float-types",
   "integer-types",

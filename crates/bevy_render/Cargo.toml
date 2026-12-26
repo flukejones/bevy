@@ -100,7 +100,7 @@ bytemuck = { version = "1.5", features = ["derive", "must_cast"] }
 thiserror = { version = "2", default-features = false }
 derive_more = { version = "2", default-features = false, features = ["from"] }
 encase = "0.13"
-glam = { version = "0.34.2", default-features = false, features = [
+glam = { version = "0.33.12", default-features = false, features = [
   "std",
   "encase-013",
 ] }
